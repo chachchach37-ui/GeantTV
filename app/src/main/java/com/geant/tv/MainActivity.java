@@ -175,7 +175,9 @@ public class MainActivity extends AppCompatActivity {
 
     private byte[] readAvailable(InputStream in, int waitMs) throws Exception {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-        byte[] data = new byte;
+        int size = 4096;
+byte[] data = new byte[size];
+        
         long start = System.currentTimeMillis();
         while (System.currentTimeMillis() - start < waitMs) {
             if (in.available() > 0) {
@@ -238,7 +240,9 @@ public class MainActivity extends AppCompatActivity {
                     Inflater inflater = new Inflater();
                     inflater.setInput(data, offset, data.length - offset);
                     ByteArrayOutputStream out = new ByteArrayOutputStream();
-                    byte[] buf = new byte;
+                    int bufSize = 4096;
+byte[] buf = new byte[bufSize];
+                    
                     while (!inflater.finished()) {
                         int count = inflater.inflate(buf);
                         if (count == 0) break;
