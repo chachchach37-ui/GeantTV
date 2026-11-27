@@ -618,35 +618,35 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception ignored) {}
     }
 
-        private void parseChannelsSmart(String multiJson) {
+            private void parseChannelsSmart(String multiJson) {
         try {
             int pos = 0;
             while (pos < multiJson.length()) {
                 int arrStart = multiJson.indexOf("[", pos);
                 if (arrStart == -1) break;
-                int arrEnd = multiJson.indexOf("]", arrStart);
-                if (arrEnd == -1) break;
-                String arrStr = multiJson.substring(arrStart, arrEnd + 1);
-                pos = arrEnd + 1;
-
-                if (!arrStr.contains("ServiceName") && !arrStr.contains("ProgramName")) continue;
-
-                JSONArray arr = new JSONArray(arrStr);
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONObject ch = arr.getJSONObject(i);
-                    if (ch.optInt("Radio", 0) == 1) continue;
-                    String name = ch.optString("ServiceName", ch.optString("ProgramName", ""));
-                    String id = ch.optString("ServiceID", ch.optString("ProgramId", ""));
-                    String satIdx = ch.optString("SatIndex", "");
-                    String satName = ch.optString("SatName", satIndexToName.getOrDefault(satIdx, "Nilesat 7W"));
-                    if (!name.isEmpty() && !id.isEmpty()) {
-                        allChannels.add(new ChannelItem(id, name, satName));
-                        availableSats.add(satName);
+                try {
+                    JSONArray arr = new JSONArray(multiJson.substring(arrStart));
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject ch = arr.optJSONObject(i);
+                        if (ch == null || ch.optInt("Radio", 0) == 1) continue;
+                        String name = ch.optString("ServiceName", ch.optString("ProgramName", ""));
+                        String id = ch.optString("ServiceID", ch.optString("ProgramId", ""));
+                        String satIdx = ch.optString("SatIndex", "");
+                        String satName = ch.optString("SatName", satIndexToName.getOrDefault(satIdx, "Nilesat 7W"));
+                        if (!name.isEmpty() && !id.isEmpty()) {
+                            allChannels.add(new ChannelItem(id, name, satName));
+                            availableSats.add(satName);
+                        }
                     }
+                    pos = arrStart + arr.toString().length();
+                } catch (Exception e) {
+                    pos = arrStart + 1;
                 }
             }
         } catch (Exception ignored) {}
-}
+            }
+    
+            
 
             
 
