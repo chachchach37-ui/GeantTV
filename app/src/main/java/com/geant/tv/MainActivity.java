@@ -63,6 +63,8 @@ public class MainActivity extends AppCompatActivity {
         String id;
         String name;
         String sat;
+            private final Map<String, String> satNameForKey = new LinkedHashMap<>();
+        
 
         ChannelItem(String id, String name, String sat) {
             this.id = id;
@@ -447,17 +449,14 @@ public class MainActivity extends AppCompatActivity {
         adapter.notifyDataSetChanged();
     }
 
-            private void selectAndPlayChannel(ChannelItem ch, String reqCode) {
+
+    private void selectAndPlayChannel(ChannelItem ch, String reqCode) {
         String ip = ipInput.getText().toString().trim();
         recentChannels.remove(ch);
         recentChannels.add(0, ch);
         if (recentChannels.size() > 15) recentChannels.remove(recentChannels.size() - 1);
 
-        if (mediaPlayer != null && mediaPlayer.isPlaying()) {
-            mediaPlayer.stop();
-        }
-
-        statusBar.setText("⏳ جاري تشغيل: " + ch.name);
+        statusBar.setText("⏳ جاري التشغيل: " + ch.name);
         new Thread(() -> {
             try {
                 if (!isConnected || controlSocket == null || controlSocket.isClosed()) {
@@ -471,21 +470,26 @@ public class MainActivity extends AppCompatActivity {
                             "<Command request=\"998\"><data>2201117SG</data>" +
                             "<uuid>25f9e4ca-d4ad-4959-82bf-217984db9b6c-02:00:00:00:00:00</uuid></Command>";
                     sendPacket(authXml);
-                    readStream(controlIn, 300);
+                    readStream(controlIn, 250);
                 }
 
+                // إرسال نفس تسلسل G-MScreen الحقيقي
                 sendPacket("{\"request\":\"1012\"}");
-                readStream(controlIn, 150);
+                readStream(controlIn, 120);
                 sendPacket("{\"request\":\"20\"}");
-                readStream(controlIn, 150);
+                readStream(controlIn, 120);
 
-                String cmd = "{\"array\":[{\"ProgramId\":\"" + ch.id + "\",\"TvState\":\"0\"}],\"request\":\"" + reqCode + "\"}";
+                // إذا كان البث يعمل بالفعل نرسل 1009 للتبديل السريع، وإلا 1000 لبدء البث
+                String effectiveReq = (mediaPlayer != null && mediaPlayer.isPlaying()) ? "1009" : "1000";
+                String cmd = "{\"array\":[{\"ProgramId\":\"" + ch.id + "\",\"TvState\":\"0\"}],\"request\":\"" + effectiveReq + "\"}";
                 sendPacket(cmd);
-                readStream(controlIn, 600);
+                readStream(controlIn, 650);
 
                 runOnUiThread(() -> {
                     statusBar.setText("📺 يعمل الآن: " + ch.name);
-                    startStreamWithSelectedPlayer(ip);
+                    if (mediaPlayer == null || !mediaPlayer.isPlaying() || playerMode == 2) {
+                        startStreamWithSelectedPlayer(ip);
+                    }
                 });
             } catch (Exception e) {
                 isConnected = false;
@@ -510,6 +514,7 @@ public class MainActivity extends AppCompatActivity {
         Media media = new Media(libVLC, Uri.parse(streamUrl));
         boolean useHw = (playerMode == 0);
         media.setHWDecoderEnabled(useHw, false);
+        media.addOption(":http-user-agent=AppleCoreMedia/1.0.0.9A405 (iPad; U; CPU OS 5_0_1 like Mac OS X; zh_cn)");
         media.addOption(":network-caching=1500");
         media.addOption(":live-caching=1500");
         media.addOption(":drop-late-frames");
@@ -557,11 +562,14 @@ public class MainActivity extends AppCompatActivity {
         return sb.length() > 0 ? sb.toString() : new String(raw, StandardCharsets.UTF_8);
     }
 
-           private void connectAndFetchChannels(String ip) {
+               satNameForKey.clear();
+    
         connectBtn.setEnabled(false);
         allChannels.clear();
         availableSats.clear();
         satIndexToName.clear();
+        satNameForKey.clear();
+
         statusBar.setText("⏳ جاري سحب قنواتك من الرسيفر...");
 
         new Thread(() -> {
@@ -640,7 +648,8 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception ignored) {}
     }
 
-            private void parseChannelsSmart(String multiJson) {
+    
+           private void parseChannelsSmart(String multiJson) {
         try {
             int pos = 0;
             while (pos < multiJson.length()) {
@@ -653,8 +662,22 @@ public class MainActivity extends AppCompatActivity {
                         if (ch == null || ch.optInt("Radio", 0) == 1) continue;
                         String name = ch.optString("ServiceName", ch.optString("ProgramName", ""));
                         String id = ch.optString("ServiceID", ch.optString("ProgramId", ""));
-                        String satIdx = ch.optString("SatIndex", "");
-                        String satName = ch.optString("SatName", satIndexToName.getOrDefault(satIdx, "Nilesat 7W"));
+                        String satKey = ch.optString("SatID", ch.optString("SatIndex", ""));
+                        if (satKey.isEmpty() && id.length() >= 8) {
+                            satKey = id.substring(0, 8);
+                        }
+                        String satName = ch.optString("SatName", satIndexToName.getOrDefault(satKey, ""));
+                        if (satName.isEmpty()) {
+                            if (satNameForKey.isEmpty()) {
+                                satNameForKey.put(satKey, "Nilesat 7W");
+                            } else if (!satNameForKey.containsKey(satKey)) {
+                                int n = satNameForKey.size() + 1;
+                                if (n == 2) satNameForKey.put(satKey, "Hotbird 13E");
+                                else if (n == 3) satNameForKey.put(satKey, "Astra 19E");
+                                else satNameForKey.put(satKey, "Sat " + n);
+                            }
+                            satName = satNameForKey.get(satKey);
+                        }
                         if (!name.isEmpty() && !id.isEmpty()) {
                             allChannels.add(new ChannelItem(id, name, satName));
                             availableSats.add(satName);
@@ -666,9 +689,8 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
         } catch (Exception ignored) {}
-            }
-    
-            
+    }
+     
 
             
 
