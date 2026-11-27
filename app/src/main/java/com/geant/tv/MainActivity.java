@@ -464,4 +464,262 @@ public class MainActivity extends AppCompatActivity {
                     isConnected = true;
                 }
                 String cmd = "{\"array\":[{\"ProgramId\":\"" + ch.id + "\",\"TvState\":\"0\"}],\"request\":\"" + reqCode + "\"}";
-            
+                            sendPacket(cmd);
+                Thread.sleep(550);
+                runOnUiThread(() -> startStreamWithSelectedPlayer(ip));
+            } catch (Exception e) {
+                runOnUiThread(() -> statusBar.setText("❌ خطأ تحويل القناة: " + e.getMessage()));
+            }
+        }).start();
+    }
+
+    private void startStreamWithSelectedPlayer(String ip) {
+        String streamUrl = "http://" + ip + ":8085/player.3145737";
+        if (playerMode == 2) {
+            try {
+                Intent intent = new Intent(Intent.ACTION_VIEW);
+                intent.setDataAndType(Uri.parse(streamUrl), "video/*");
+                startActivity(Intent.createChooser(intent, "اختر مشغل الفيديو (VLC / MX)"));
+            } catch (Exception e) {
+                Toast.makeText(this, "لا يوجد مشغل خارجي مثبت", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        if (mediaPlayer.isPlaying()) mediaPlayer.stop();
+        Media media = new Media(libVLC, Uri.parse(streamUrl));
+        boolean useHw = (playerMode == 0);
+        media.setHWDecoderEnabled(useHw, false);
+        media.addOption(":network-caching=1800");
+        media.addOption(":drop-late-frames");
+        media.addOption(":skip-frames");
+        mediaPlayer.setMedia(media);
+        media.release();
+        mediaPlayer.play();
+        statusBar.setText("📡 البث المباشر يعمل (" + (useHw ? "متوازن" : "برمجي") + ")");
+    }
+
+    private synchronized void sendPacket(String payloadStr) throws Exception {
+        if (controlOut == null) return;
+        byte[] payload = payloadStr.getBytes(StandardCharsets.UTF_8);
+        String header = String.format(Locale.US, "Start%07dEnd", payload.length);
+        controlOut.write(header.getBytes(StandardCharsets.UTF_8));
+        controlOut.write(payload);
+        controlOut.flush();
+    }
+
+    private String decompressAllGCDH(byte[] raw) {
+        StringBuilder sb = new StringBuilder();
+        try {
+            int pos = 0;
+            while (pos < raw.length - 2) {
+                if ((raw[pos] & 0xFF) == 0x78 && ((raw[pos + 1] & 0xFF) == 0x9C || (raw[pos + 1] & 0xFF) == 0xDA)) {
+                    Inflater inflater = new Inflater();
+                    inflater.setInput(raw, pos, raw.length - pos);
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    byte[] buffer = new byte[4096];
+                    while (!inflater.finished()) {
+                        int count = inflater.inflate(buffer);
+                        if (count == 0) break;
+                        baos.write(buffer, 0, count);
+                    }
+                    int consumed = inflater.getTotalIn();
+                    inflater.end();
+                    sb.append(baos.toString(StandardCharsets.UTF_8.name())).append("\n");
+                    pos += Math.max(consumed, 2);
+                } else {
+                    pos++;
+                }
+            }
+        } catch (Exception ignored) {}
+        return sb.length() > 0 ? sb.toString() : new String(raw, StandardCharsets.UTF_8);
+    }
+
+    private void connectAndFetchChannels(String ip) {
+        connectBtn.setEnabled(false);
+        allChannels.clear();
+        availableSats.clear();
+        satIndexToName.clear();
+        statusBar.setText("⏳ جاري المصادقة وسحب الأقمار والقنوات (GX Protocol)...");
+
+        new Thread(() -> {
+            try {
+                if (controlSocket != null && !controlSocket.isClosed()) controlSocket.close();
+                controlSocket = new Socket();
+                controlSocket.connect(new InetSocketAddress(ip, 20000), 3500);
+                controlOut = controlSocket.getOutputStream();
+                controlIn = controlSocket.getInputStream();
+                isConnected = true;
+
+                String authXml = "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>" +
+                        "<Command request=\"998\"><data>2201117SG</data>" +
+                        "<uuid>25f9e4ca-d4ad-4959-82bf-217984db9b6c-02:00:00:00:00:00</uuid></Command>";
+                sendPacket(authXml);
+                readStream(controlIn, 500);
+
+                sendPacket("{\"request\":\"1012\"}");
+                readStream(controlIn, 400);
+
+                sendPacket("{\"request\":\"20\"}");
+                String satsJson = decompressAllGCDH(readStream(controlIn, 1200));
+                parseSatellitesFromJson(satsJson);
+
+                sendPacket("{\"request\":\"3\"}");
+                String channelsJson = decompressAllGCDH(readStream(controlIn, 2500));
+                parseChannelsSmart(channelsJson);
+
+                startHeartbeatThread();
+
+                runOnUiThread(() -> {
+                    if (availableSats.isEmpty()) {
+                        availableSats.add("Nilesat 7W");
+                        availableSats.add("Hotbird 13E");
+                    }
+                    rebuildSatBar();
+                    applyFilter();
+                    statusBar.setText("✅ متصل بـ GN-M4 EVO (" + allChannels.size() + " قناة | " + availableSats.size() + " قمر)");
+                    connectBtn.setEnabled(true);
+                    if (!allChannels.isEmpty()) {
+                        selectAndPlayChannel(allChannels.get(0), "1000");
+                    }
+                });
+            } catch (Exception e) {
+                isConnected = false;
+                runOnUiThread(() -> {
+                    statusBar.setText("❌ خطأ الاتصال: " + e.getMessage());
+                    connectBtn.setEnabled(true);
+                });
+            }
+        }).start();
+    }
+
+    private void parseSatellitesFromJson(String multiJson) {
+        try {
+            for (String line : multiJson.split("\n")) {
+                int s = line.indexOf("{"), e = line.lastIndexOf("}");
+                if (s == -1 || e == -1) continue;
+                JSONObject root = new JSONObject(line.substring(s, e + 1));
+                JSONArray arr = root.optJSONArray("array");
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject satObj = arr.getJSONObject(i);
+                        String sName = satObj.optString("SatName", satObj.optString("Name", ""));
+                        String sIdx = satObj.optString("SatIndex", String.valueOf(i));
+                        if (!sName.isEmpty()) {
+                            satIndexToName.put(sIdx, sName);
+                            availableSats.add(sName);
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void parseChannelsSmart(String multiJson) {
+        try {
+            for (String line : multiJson.split("\n")) {
+                int s = line.indexOf("{"), e = line.lastIndexOf("}");
+                if (s == -1 || e == -1) continue;
+                JSONObject root = new JSONObject(line.substring(s, e + 1));
+                JSONArray arr = root.optJSONArray("array");
+                if (arr == null) {
+                    Iterator<String> keys = root.keys();
+                    while (keys.hasNext()) {
+                        Object val = root.opt(keys.next());
+                        if (val instanceof JSONArray) { arr = (JSONArray) val; break; }
+                    }
+                }
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject ch = arr.getJSONObject(i);
+                        String name = ch.optString("ProgramName", ch.optString("ServiceName", ch.optString("Name", "")));
+                        String id = ch.optString("ProgramId", ch.optString("ServiceID", ch.optString("Id", "")));
+                        String satIdx = ch.optString("SatIndex", "");
+                        String satName = ch.optString("SatName", satIndexToName.getOrDefault(satIdx, "Nilesat 7W"));
+                        if (!name.isEmpty() && !id.isEmpty()) {
+                            allChannels.add(new ChannelItem(id, name, satName));
+                            availableSats.add(satName);
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void startHeartbeatThread() {
+        new Thread(() -> {
+            while (isConnected && controlSocket != null && !controlSocket.isClosed()) {
+                try {
+                    Thread.sleep(4000);
+                    sendPacket("{\"request\":\"26\"}");
+                } catch (Exception e) {
+                    isConnected = false;
+                    break;
+                }
+            }
+        }).start();
+    }
+
+    private byte[] readStream(InputStream in, int ms) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        long end = System.currentTimeMillis() + ms;
+        byte[] buf = new byte[4096];
+        while (System.currentTimeMillis() < end) {
+            if (in.available() > 0) {
+                int read = in.read(buf);
+                if (read > 0) out.write(buf, 0, read);
+            } else {
+                Thread.sleep(35);
+            }
+        }
+        return out.toByteArray();
+    }
+
+    private Button createChipButton(String text, String bgHex, String txtHex) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextColor(Color.parseColor(txtHex));
+        b.setTextSize(11);
+        b.setBackground(makeRoundedBg(bgHex, "#334155", 20));
+        b.setPadding(18, 6, 18, 6);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        p.setMargins(6, 0, 6, 0);
+        b.setLayoutParams(p);
+        return b;
+    }
+
+    private Button createActionBtn(String text, String bgHex, int txtColor) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextColor(txtColor);
+        b.setTextSize(12);
+        b.setBackground(makeRoundedBg(bgHex, "#334155", 12));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        p.setMargins(4, 0, 4, 0);
+        b.setLayoutParams(p);
+        return b;
+    }
+
+    private GradientDrawable makeRoundedBg(String fillHex, String strokeHex, int radius) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(Color.parseColor(fillHex));
+        gd.setStroke(2, Color.parseColor(strokeHex));
+        gd.setCornerRadius(radius);
+        return gd;
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        isConnected = false;
+        isRecording = false;
+        if (sleepTimer != null) sleepTimer.cancel();
+        if (mediaPlayer != null) {
+            mediaPlayer.stop();
+            mediaPlayer.detachViews();
+            mediaPlayer.release();
+        }
+        if (libVLC != null) libVLC.release();
+        try { if (controlSocket != null) controlSocket.close(); } catch (Exception ignored) {}
+    }
+}
+
