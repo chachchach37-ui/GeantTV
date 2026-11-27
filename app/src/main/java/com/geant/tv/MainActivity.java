@@ -447,35 +447,69 @@ public class MainActivity extends AppCompatActivity {
         adapter.notifyDataSetChanged();
     }
 
-    private void selectAndPlayChannel(ChannelItem ch, String reqCode) {
+        private void selectAndPlayChannel(ChannelItem ch, String reqCode) {
         String ip = ipInput.getText().toString().trim();
         recentChannels.remove(ch);
         recentChannels.add(0, ch);
         if (recentChannels.size() > 15) recentChannels.remove(recentChannels.size() - 1);
 
-        statusBar.setText("⏳ جاري تحضير القناة: " + ch.name);
+        if (mediaPlayer != null && mediaPlayer.isPlaying()) {
+            mediaPlayer.stop();
+        }
+
+        statusBar.setText("⏳ جاري طلب بث القناة: " + ch.name);
         new Thread(() -> {
             try {
-                if (!isConnected || controlSocket == null || controlSocket.isClosed()) {
-                    controlSocket = new Socket();
-                    controlSocket.connect(new InetSocketAddress(ip, 20000), 2500);
-                    controlOut = controlSocket.getOutputStream();
-                    controlIn = controlSocket.getInputStream();
-                    isConnected = true;
+                if (controlSocket != null && !controlSocket.isClosed()) controlSocket.close();
+                controlSocket = new Socket();
+                controlSocket.connect(new InetSocketAddress(ip, 20000), 2500);
+                controlOut = controlSocket.getOutputStream();
+                controlIn = controlSocket.getInputStream();
+                isConnected = true;
+
+                String authXml = "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>" +
+                        "<Command request=\"998\"><data>2201117SG</data>" +
+                        "<uuid>25f9e4ca-d4ad-4959-82bf-217984db9b6c-02:00:00:00:00:00</uuid></Command>";
+                sendPacket(authXml);
+                readStream(controlIn, 200);
+
+                String cmdStream = "{\"array\":[{\"ServiceID\":\"" + ch.id + "\",\"ProgramId\":\"" + ch.id + "\",\"TvState\":\"0\",\"StreamType\":\"0\"}],\"request\":\"1000\"}";
+                sendPacket(cmdStream);
+
+                String resp = decompressAllGCDH(readStream(controlIn, 700)).trim();
+                String detectedUrl = "http://" + ip + ":8085/player.3145737";
+
+                int pIdx = resp.indexOf("player.");
+                if (pIdx != -1) {
+                    String sub = resp.substring(pIdx);
+                    StringBuilder path = new StringBuilder();
+                    for (int i = 0; i < sub.length(); i++) {
+                        char c = sub.charAt(i);
+                        if (Character.isLetterOrDigit(c) || c == '.') path.append(c);
+                        else break;
+                    }
+                    if (path.length() > 7) {
+                        detectedUrl = "http://" + ip + ":8085/" + path.toString();
+                    }
                 }
-                String cmd = "{\"array\":[{\"ServiceID\":\"" + ch.id + "\",\"ProgramId\":\"" + ch.id + "\",\"TvState\":\"0\"}],\"request\":\"" + reqCode + "\"}";
-                
-                            sendPacket(cmd);
-                Thread.sleep(550);
-                runOnUiThread(() -> startStreamWithSelectedPlayer(ip));
+
+                final String finalUrl = detectedUrl;
+                final String debugResp = resp.length() > 120 ? resp.substring(0, 120) : resp;
+                runOnUiThread(() -> {
+                    statusBar.setText("📡 " + ch.name + " | " + (debugResp.isEmpty() ? finalUrl : debugResp));
+                    startStreamUrl(finalUrl);
+                });
             } catch (Exception e) {
-                runOnUiThread(() -> statusBar.setText("❌ خطأ تحويل القناة: " + e.getMessage()));
+                runOnUiThread(() -> statusBar.setText("❌ خطأ: " + e.getMessage()));
             }
         }).start();
     }
 
     private void startStreamWithSelectedPlayer(String ip) {
-        String streamUrl = "http://" + ip + ":8085/player.3145737";
+        startStreamUrl("http://" + ip + ":8085/player.3145737");
+    }
+
+    private void startStreamUrl(String streamUrl) {
         if (playerMode == 2) {
             try {
                 Intent intent = new Intent(Intent.ACTION_VIEW);
@@ -490,14 +524,15 @@ public class MainActivity extends AppCompatActivity {
         Media media = new Media(libVLC, Uri.parse(streamUrl));
         boolean useHw = (playerMode == 0);
         media.setHWDecoderEnabled(useHw, false);
-        media.addOption(":network-caching=1800");
+        media.addOption(":network-caching=1200");
+        media.addOption(":live-caching=1200");
         media.addOption(":drop-late-frames");
         media.addOption(":skip-frames");
         mediaPlayer.setMedia(media);
         media.release();
         mediaPlayer.play();
-        statusBar.setText("📡 البث المباشر يعمل (" + (useHw ? "متوازن" : "برمجي") + ")");
     }
+
 
     private synchronized void sendPacket(String payloadStr) throws Exception {
         if (controlOut == null) return;
