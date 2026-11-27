@@ -451,13 +451,18 @@ public class MainActivity extends AppCompatActivity {
     }
 
 
+
     private void selectAndPlayChannel(ChannelItem ch, String reqCode) {
         String ip = ipInput.getText().toString().trim();
         recentChannels.remove(ch);
         recentChannels.add(0, ch);
         if (recentChannels.size() > 15) recentChannels.remove(recentChannels.size() - 1);
 
-        statusBar.setText("⏳ جاري التشغيل: " + ch.name);
+        if (mediaPlayer != null && mediaPlayer.isPlaying()) {
+            mediaPlayer.stop();
+        }
+
+        statusBar.setText("⏳ جاري تشغيل: " + ch.name);
         new Thread(() -> {
             try {
                 if (!isConnected || controlSocket == null || controlSocket.isClosed()) {
@@ -471,26 +476,16 @@ public class MainActivity extends AppCompatActivity {
                             "<Command request=\"998\"><data>2201117SG</data>" +
                             "<uuid>25f9e4ca-d4ad-4959-82bf-217984db9b6c-02:00:00:00:00:00</uuid></Command>";
                     sendPacket(authXml);
-                    readStream(controlIn, 250);
+                    readStream(controlIn, 300);
                 }
 
-                // إرسال نفس تسلسل G-MScreen الحقيقي
-                sendPacket("{\"request\":\"1012\"}");
-                readStream(controlIn, 120);
-                sendPacket("{\"request\":\"20\"}");
-                readStream(controlIn, 120);
-
-                // إذا كان البث يعمل بالفعل نرسل 1009 للتبديل السريع، وإلا 1000 لبدء البث
-                String effectiveReq = (mediaPlayer != null && mediaPlayer.isPlaying()) ? "1009" : "1000";
-                String cmd = "{\"array\":[{\"ProgramId\":\"" + ch.id + "\",\"TvState\":\"0\"}],\"request\":\"" + effectiveReq + "\"}";
+                String cmd = "{\"array\":[{\"ServiceID\":\"" + ch.id + "\",\"ProgramId\":\"" + ch.id + "\",\"TvState\":\"0\"}],\"request\":\"1000\"}";
                 sendPacket(cmd);
-                readStream(controlIn, 650);
+                readStream(controlIn, 700);
 
                 runOnUiThread(() -> {
                     statusBar.setText("📺 يعمل الآن: " + ch.name);
-                    if (mediaPlayer == null || !mediaPlayer.isPlaying() || playerMode == 2) {
-                        startStreamWithSelectedPlayer(ip);
-                    }
+                    startStreamWithSelectedPlayer(ip);
                 });
             } catch (Exception e) {
                 isConnected = false;
@@ -515,7 +510,9 @@ public class MainActivity extends AppCompatActivity {
         Media media = new Media(libVLC, Uri.parse(streamUrl));
         boolean useHw = (playerMode == 0);
         media.setHWDecoderEnabled(useHw, false);
+        media.addOption(":demux=ts");
         media.addOption(":http-user-agent=AppleCoreMedia/1.0.0.9A405 (iPad; U; CPU OS 5_0_1 like Mac OS X; zh_cn)");
+        media.addOption(":http-reconnect");
         media.addOption(":network-caching=1500");
         media.addOption(":live-caching=1500");
         media.addOption(":drop-late-frames");
@@ -524,7 +521,6 @@ public class MainActivity extends AppCompatActivity {
         media.release();
         mediaPlayer.play();
     }
-
 
 
     private synchronized void sendPacket(String payloadStr) throws Exception {
