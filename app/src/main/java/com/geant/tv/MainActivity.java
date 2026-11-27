@@ -63,7 +63,7 @@ public class MainActivity extends AppCompatActivity {
         String id;
         String name;
         String sat;
-            private final Map<String, String> satNameForKey = new LinkedHashMap<>();
+            
         
 
         ChannelItem(String id, String name, String sat) {
@@ -86,6 +86,7 @@ public class MainActivity extends AppCompatActivity {
     private final List<ChannelItem> allChannels = new ArrayList<>();
     private final List<ChannelItem> displayedChannels = new ArrayList<>();
     private final List<String> displayedTitles = new ArrayList<>();
+    private final Map<String, String> satNameForKey = new LinkedHashMap<>();
     private final List<ChannelItem> recentChannels = new ArrayList<>();
     private final Set<String> availableSats = new LinkedHashSet<>();
     private final Map<String, String> satIndexToName = new LinkedHashMap<>();
