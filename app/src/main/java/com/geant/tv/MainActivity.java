@@ -648,9 +648,7 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception ignored) {}
 }
 
-            }
-        } catch (Exception ignored) {}
-    }
+            
 
     private void startHeartbeatThread() {
         new Thread(() -> {
