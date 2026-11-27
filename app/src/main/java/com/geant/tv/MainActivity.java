@@ -463,7 +463,8 @@ public class MainActivity extends AppCompatActivity {
                     controlIn = controlSocket.getInputStream();
                     isConnected = true;
                 }
-                String cmd = "{\"array\":[{\"ProgramId\":\"" + ch.id + "\",\"TvState\":\"0\"}],\"request\":\"" + reqCode + "\"}";
+                String cmd = "{\"array\":[{\"ServiceID\":\"" + ch.id + "\",\"ProgramId\":\"" + ch.id + "\",\"TvState\":\"0\"}],\"request\":\"" + reqCode + "\"}";
+                
                             sendPacket(cmd);
                 Thread.sleep(550);
                 runOnUiThread(() -> startStreamWithSelectedPlayer(ip));
@@ -534,15 +535,14 @@ public class MainActivity extends AppCompatActivity {
         return sb.length() > 0 ? sb.toString() : new String(raw, StandardCharsets.UTF_8);
     }
 
-       private void connectAndFetchChannels(String ip) {
+           private void connectAndFetchChannels(String ip) {
         connectBtn.setEnabled(false);
         allChannels.clear();
         availableSats.clear();
         satIndexToName.clear();
-        statusBar.setText("⏳ جاري فحص ردود الرسيفر الحقيقية...");
+        statusBar.setText("⏳ جاري سحب قنواتك من الرسيفر...");
 
         new Thread(() -> {
-            final List<String> rawLogs = new ArrayList<>();
             try {
                 if (controlSocket != null && !controlSocket.isClosed()) controlSocket.close();
                 controlSocket = new Socket();
@@ -551,57 +551,37 @@ public class MainActivity extends AppCompatActivity {
                 controlIn = controlSocket.getInputStream();
                 isConnected = true;
 
-                // 1. المصادقة XML
                 String authXml = "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>" +
                         "<Command request=\"998\"><data>2201117SG</data>" +
                         "<uuid>25f9e4ca-d4ad-4959-82bf-217984db9b6c-02:00:00:00:00:00</uuid></Command>";
                 sendPacket(authXml);
-                String rAuth = decompressAllGCDH(readStream(controlIn, 600));
-                if (!rAuth.trim().isEmpty()) rawLogs.add("AUTH: " + rAuth.trim());
+                readStream(controlIn, 500);
 
-                // 2. تجربة كافة أوامر جلب القنوات والأقمار في معالجات GX
-                String[] testCmds = {
-                    "{\"FromIndex\":\"0\",\"ToIndex\":\"50\",\"request\":\"0\"}",
-                    "{\"FromIndex\":\"0\",\"ToIndex\":\"50\",\"request\":\"3\"}",
-                    "{\"request\":\"1012\"}",
-                    "{\"request\":\"20\"}",
-                    "{\"request\":\"3\"}",
-                    "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><Command request=\"0\"><FromIndex>0</FromIndex><ToIndex>50</ToIndex></Command>"
-                };
+                sendPacket("{\"request\":\"10\"}");
+                parseSatellitesFromJson(decompressAllGCDH(readStream(controlIn, 600)));
 
-                for (String cmd : testCmds) {
-                    sendPacket(cmd);
-                    byte[] resp = readStream(controlIn, 900);
-                    String decoded = decompressAllGCDH(resp).trim();
-                    if (!decoded.isEmpty()) {
-                        rawLogs.add("CMD[" + cmd.substring(0, Math.min(25, cmd.length())) + "]: " + decoded);
-                        parseChannelsSmart(decoded);
-                        parseSatellitesFromJson(decoded);
-                    }
-                    if (!allChannels.isEmpty()) break;
+                for (int startIdx = 0; startIdx < 600; startIdx += 100) {
+                    sendPacket("{\"FromIndex\":\"" + startIdx + "\",\"ToIndex\":\"" + (startIdx + 99) + "\",\"request\":\"0\"}");
+                    String decoded = decompressAllGCDH(readStream(controlIn, 1200));
+                    int before = allChannels.size();
+                    parseChannelsSmart(decoded);
+                    if (allChannels.size() == before && startIdx > 0) break;
                 }
 
                 startHeartbeatThread();
 
                 runOnUiThread(() -> {
+                    if (availableSats.isEmpty()) {
+                        availableSats.add("Nilesat 7W");
+                        availableSats.add("Hotbird 13E");
+                    }
                     rebuildSatBar();
                     applyFilter();
-                    if (allChannels.isEmpty()) {
-                        displayedTitles.clear();
-                        if (rawLogs.isEmpty()) {
-                            displayedTitles.add("⚠️ الرسيفر لم يرسل أي بيانات بعد المصادقة!");
-                        } else {
-                            for (String log : rawLogs) {
-                                displayedTitles.add(log.length() > 350 ? log.substring(0, 350) : log);
-                            }
-                        }
-                        adapter.notifyDataSetChanged();
-                        statusBar.setText("🔍 تم التقاط رد الرسيفر في القائمة بالأسفل (صوّره لي)");
-                    } else {
-                        statusBar.setText("✅ نجح! تم جلب " + allChannels.size() + " قناة");
+                    statusBar.setText("✅ متصل بـ GN-M4 EVO (" + allChannels.size() + " قناة)");
+                    connectBtn.setEnabled(true);
+                    if (!allChannels.isEmpty()) {
                         selectAndPlayChannel(allChannels.get(0), "1000");
                     }
-                    connectBtn.setEnabled(true);
                 });
             } catch (Exception e) {
                 isConnected = false;
@@ -611,6 +591,8 @@ public class MainActivity extends AppCompatActivity {
                 });
             }
         }).start();
+    }
+
     }
  
 
@@ -636,33 +618,36 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception ignored) {}
     }
 
-    private void parseChannelsSmart(String multiJson) {
+        private void parseChannelsSmart(String multiJson) {
         try {
-            for (String line : multiJson.split("\n")) {
-                int s = line.indexOf("{"), e = line.lastIndexOf("}");
-                if (s == -1 || e == -1) continue;
-                JSONObject root = new JSONObject(line.substring(s, e + 1));
-                JSONArray arr = root.optJSONArray("array");
-                if (arr == null) {
-                    Iterator<String> keys = root.keys();
-                    while (keys.hasNext()) {
-                        Object val = root.opt(keys.next());
-                        if (val instanceof JSONArray) { arr = (JSONArray) val; break; }
+            int pos = 0;
+            while (pos < multiJson.length()) {
+                int arrStart = multiJson.indexOf("[", pos);
+                if (arrStart == -1) break;
+                int arrEnd = multiJson.indexOf("]", arrStart);
+                if (arrEnd == -1) break;
+                String arrStr = multiJson.substring(arrStart, arrEnd + 1);
+                pos = arrEnd + 1;
+
+                if (!arrStr.contains("ServiceName") && !arrStr.contains("ProgramName")) continue;
+
+                JSONArray arr = new JSONArray(arrStr);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject ch = arr.getJSONObject(i);
+                    if (ch.optInt("Radio", 0) == 1) continue;
+                    String name = ch.optString("ServiceName", ch.optString("ProgramName", ""));
+                    String id = ch.optString("ServiceID", ch.optString("ProgramId", ""));
+                    String satIdx = ch.optString("SatIndex", "");
+                    String satName = ch.optString("SatName", satIndexToName.getOrDefault(satIdx, "Nilesat 7W"));
+                    if (!name.isEmpty() && !id.isEmpty()) {
+                        allChannels.add(new ChannelItem(id, name, satName));
+                        availableSats.add(satName);
                     }
                 }
-                if (arr != null) {
-                    for (int i = 0; i < arr.length(); i++) {
-                        JSONObject ch = arr.getJSONObject(i);
-                        String name = ch.optString("ProgramName", ch.optString("ServiceName", ch.optString("Name", "")));
-                        String id = ch.optString("ProgramId", ch.optString("ServiceID", ch.optString("Id", "")));
-                        String satIdx = ch.optString("SatIndex", "");
-                        String satName = ch.optString("SatName", satIndexToName.getOrDefault(satIdx, "Nilesat 7W"));
-                        if (!name.isEmpty() && !id.isEmpty()) {
-                            allChannels.add(new ChannelItem(id, name, satName));
-                            availableSats.add(satName);
-                        }
-                    }
-                }
+            }
+        } catch (Exception ignored) {}
+}
+
             }
         } catch (Exception ignored) {}
     }
