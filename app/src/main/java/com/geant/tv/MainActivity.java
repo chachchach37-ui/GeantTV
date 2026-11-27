@@ -13,8 +13,15 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
-import android.widget.VideoView;
 import androidx.appcompat.app.AppCompatActivity;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.videolan.libvlc.LibVLC;
+import org.videolan.libvlc.Media;
+import org.videolan.libvlc.MediaPlayer;
+import org.videolan.libvlc.util.VLCVideoLayout;
+
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -30,41 +37,54 @@ public class MainActivity extends AppCompatActivity {
     private EditText ipInput;
     private Button connectBtn;
     private TextView statusBar;
-    private VideoView videoView;
+    private VLCVideoLayout videoLayout;
+    private LibVLC libVLC;
+    private MediaPlayer mediaPlayer;
+
     private ArrayAdapter<String> adapter;
     private final List<String> channelNames = new ArrayList<>();
     private final List<String> channelIds = new ArrayList<>();
-    private static final byte XOR_KEY = 0x5B;
+    private int currentChannelIndex = 0;
+
+    private Socket controlSocket;
+    private OutputStream controlOut;
+    private InputStream controlIn;
+    private volatile boolean isConnected = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        ArrayList<String> vlcOptions = new ArrayList<>();
+        vlcOptions.add("--network-caching=300");
+        vlcOptions.add("--live-caching=300");
+        vlcOptions.add("--http-user-agent=AppleCoreMedia/1.0.0.9A405");
+        libVLC = new LibVLC(this, vlcOptions);
+        mediaPlayer = new MediaPlayer(libVLC);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.parseColor("#0B0F19"));
         root.setPadding(24, 40, 24, 24);
 
-        // عنوان التطبيق
         TextView header = new TextView(this);
-        header.setText("📺 GeantTV Live");
+        header.setText("📺 GeantTV Live (GN-M4 EVO)");
         header.setTextColor(Color.parseColor("#10B981"));
-        header.setTextSize(22);
+        header.setTextSize(20);
         header.setTypeface(null, Typeface.BOLD);
         header.setGravity(Gravity.CENTER);
         header.setPadding(0, 0, 0, 16);
         root.addView(header);
 
-        // شاشة عرض الفيديو (تلفزيون الهاتف)
-        videoView = new VideoView(this);
+        videoLayout = new VLCVideoLayout(this);
         LinearLayout.LayoutParams videoParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 480);
+                LinearLayout.LayoutParams.MATCH_PARENT, 520);
         videoParams.bottomMargin = 16;
-        videoView.setLayoutParams(videoParams);
-        videoView.setBackgroundColor(Color.BLACK);
-        root.addView(videoView);
+        videoLayout.setLayoutParams(videoParams);
+        videoLayout.setBackgroundColor(Color.BLACK);
+        root.addView(videoLayout);
+        mediaPlayer.attachViews(videoLayout, null, false, false);
 
-        // أزرار الريموت السريع (تغيير القنوات)
         LinearLayout remoteBar = new LinearLayout(this);
         remoteBar.setOrientation(LinearLayout.HORIZONTAL);
         remoteBar.setGravity(Gravity.CENTER);
@@ -73,16 +93,15 @@ public class MainActivity extends AppCompatActivity {
         remoteParams.bottomMargin = 16;
         remoteBar.setLayoutParams(remoteParams);
 
-        Button prevBtn = createRemoteButton("⏮️ السابقة", "#1F2937");
-        Button streamBtn = createRemoteButton("▶️ تشغيل البث", "#2563EB");
-        Button nextBtn = createRemoteButton("التالية ⏭️", "#1F2937");
+        Button prevBtn = createRemoteButton("⏮ السابقة", "#1F2937");
+        Button streamBtn = createRemoteButton("▶ تشغيل البث", "#2563EB");
+        Button nextBtn = createRemoteButton("التالية ⏭", "#1F2937");
 
         remoteBar.addView(prevBtn);
         remoteBar.addView(streamBtn);
         remoteBar.addView(nextBtn);
         root.addView(remoteBar);
 
-        // شريط الاتصال بالرسيفر
         LinearLayout connBar = new LinearLayout(this);
         connBar.setOrientation(LinearLayout.HORIZONTAL);
 
@@ -90,15 +109,16 @@ public class MainActivity extends AppCompatActivity {
         ipInput.setText("10.18.114.145");
         ipInput.setTextColor(Color.WHITE);
         ipInput.setBackgroundColor(Color.parseColor("#1F2937"));
-        ipInput.setPadding(20, 18, 20, 18);
+        ipInput.setPadding(20, 20, 20, 18);
         ipInput.setInputType(InputType.TYPE_CLASS_PHONE);
-        LinearLayout.LayoutParams ipParams = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        LinearLayout.LayoutParams ipParams = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         ipParams.rightMargin = 12;
         ipInput.setLayoutParams(ipParams);
         connBar.addView(ipInput);
 
         connectBtn = new Button(this);
-        connectBtn.setText("جلب القنوات");
+        connectBtn.setText("اتصال وجلب القنوات");
         connectBtn.setBackgroundColor(Color.parseColor("#10B981"));
         connectBtn.setTextColor(Color.WHITE);
         connectBtn.setPadding(24, 18, 24, 18);
@@ -106,12 +126,11 @@ public class MainActivity extends AppCompatActivity {
         root.addView(connBar);
 
         statusBar = new TextView(this);
-        statusBar.setText("اضغط (جلب القنوات) أو (تشغيل البث) للمشاهدة");
+        statusBar.setText("اضغط (اتصال وجلب القنوات) للربط مع الرسيفر");
         statusBar.setTextColor(Color.parseColor("#9CA3AF"));
-        statusBar.setPadding(8, 14, 8, 14);
+        statusBar.setPadding(0, 14, 0, 14);
         root.addView(statusBar);
 
-        // قائمة القنوات
         ListView channelListView = new ListView(this);
         channelListView.setBackgroundColor(Color.parseColor("#111827"));
         adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, channelNames);
@@ -120,25 +139,39 @@ public class MainActivity extends AppCompatActivity {
 
         setContentView(root);
 
-        // برمجة الأزرار
         connectBtn.setOnClickListener(v -> {
             String ip = ipInput.getText().toString().trim();
-            if (!ip.isEmpty()) fetchChannels(ip);
+            if (!ip.isEmpty()) connectAndFetchChannels(ip);
         });
 
         streamBtn.setOnClickListener(v -> {
             String ip = ipInput.getText().toString().trim();
-            if (!ip.isEmpty()) startDirectStream(ip, "");
+            if (!ip.isEmpty()) {
+                String targetId = !channelIds.isEmpty() ? channelIds.get(currentChannelIndex) : "00000004800008";
+                switchAndPlayChannel(ip, targetId, "1000");
+            }
         });
 
-        prevBtn.setOnClickListener(v -> sendRemoteKey(ipInput.getText().toString().trim(), "KEY_CH_DOWN"));
-        nextBtn.setOnClickListener(v -> sendRemoteKey(ipInput.getText().toString().trim(), "KEY_CH_UP"));
+        prevBtn.setOnClickListener(v -> {
+            if (!channelIds.isEmpty()) {
+                currentChannelIndex = (currentChannelIndex - 1 + channelIds.size()) % channelIds.size();
+                switchAndPlayChannel(ipInput.getText().toString().trim(), channelIds.get(currentChannelIndex), "1009");
+            }
+        });
+
+        nextBtn.setOnClickListener(v -> {
+            if (!channelIds.isEmpty()) {
+                currentChannelIndex = (currentChannelIndex + 1) % channelIds.size();
+                switchAndPlayChannel(ipInput.getText().toString().trim(), channelIds.get(currentChannelIndex), "1009");
+            }
+        });
 
         channelListView.setOnItemClickListener((parent, view, position, id) -> {
+            currentChannelIndex = position;
             String ip = ipInput.getText().toString().trim();
-            String chId = position < channelIds.size() ? channelIds.get(position) : "";
+            String chId = channelIds.get(position);
             Toast.makeText(this, "جاري تشغيل: " + channelNames.get(position), Toast.LENGTH_SHORT).show();
-            startDirectStream(ip, chId);
+            switchAndPlayChannel(ip, chId, "1009");
         });
     }
 
@@ -154,148 +187,198 @@ public class MainActivity extends AppCompatActivity {
         return btn;
     }
 
-    private byte[] xorCrypt(byte[] input) {
-        byte[] output = new byte[input.length];
-        for (int i = 0; i < input.length; i++) {
-            output[i] = (byte) (input[i] ^ XOR_KEY);
+    private synchronized void sendPacket(String payloadStr) throws Exception {
+        if (controlOut == null) return;
+        byte[] payload = payloadStr.getBytes(StandardCharsets.UTF_8);
+        String header = String.format("Start%07dEnd", payload.length);
+        controlOut.write(header.getBytes(StandardCharsets.UTF_8));
+        controlOut.write(payload);
+        controlOut.flush();
+    }
+
+    private String decompressGCDH(byte[] raw) {
+        try {
+            int offset = 0;
+            for (int i = 0; i < raw.length - 1; i++) {
+                if ((raw[i] & 0xFF) == 0x78 && ((raw[i + 1] & 0xFF) == 0x9C || (raw[i + 1] & 0xFF) == 0xDA || (raw[i + 1] & 0xFF) == 0x01)) {
+                    offset = i;
+                    break;
+                }
+            }
+            Inflater inflater = new Inflater();
+            inflater.setInput(raw, offset, raw.length - offset);
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buffer = new byte[4096];
+            while (!inflater.finished()) {
+                int count = inflater.inflate(buffer);
+                if (count == 0) break;
+                baos.write(buffer, 0, count);
+            }
+            inflater.end();
+            return baos.toString(StandardCharsets.UTF_8.name());
+        } catch (Exception e) {
+            return new String(raw, StandardCharsets.UTF_8);
         }
-        return output;
     }
 
-    private void startDirectStream(String ip, String channelId) {
-        statusBar.setText("⏳ جاري فتح بث الفيديو من الرسيفر...");
-        new Thread(() -> {
-            try (Socket s = new Socket()) {
-                s.connect(new InetSocketAddress(ip, 20000), 2000);
-                OutputStream out = s.getOutputStream();
-                // طلب رابط البث بصيغة G-MScreen مشفرة بـ 0x5B
-                String req = "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><Command request=\"1\" ServiceID=\"" + channelId + "\" />";
-                byte[] payload = req.getBytes(StandardCharsets.UTF_8);
-                byte[] head = String.format("Start%07dEnd", payload.length).getBytes(StandardCharsets.UTF_8);
-                ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                bos.write(head);
-                bos.write(payload);
-                out.write(xorCrypt(bos.toByteArray()));
-                out.flush();
-                Thread.sleep(400);
-            } catch (Exception ignored) {
-            }
-
-            runOnUiThread(() -> {
-                String streamUrl = "rtsp://" + ip + ":554/live";
-                statusBar.setText("▶️ محاولة تشغيل البث: " + streamUrl);
-                videoView.setVideoURI(Uri.parse(streamUrl));
-                videoView.setOnPreparedListener(mp -> {
-                    statusBar.setText("✅ البث يعمل الآن على هاتفك!");
-                    videoView.start();
-                });
-                videoView.setOnErrorListener((mp, what, extra) -> {
-                    statusBar.setText("⚠️ تعذر فتح RTSP؛ تأكد من تفعيل Sat2IP في الرسيفر");
-                    return true;
-                });
-            });
-        }).start();
-    }
-
-    private void sendRemoteKey(String ip, String keyName) {
-        if (ip.isEmpty()) return;
-        Toast.makeText(this, "إرسال أمر: " + keyName, Toast.LENGTH_SHORT).show();
-        new Thread(() -> {
-            try (Socket s = new Socket()) {
-                s.connect(new InetSocketAddress(ip, 20000), 1500);
-                OutputStream out = s.getOutputStream();
-                String xml = "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><Command request=\"2\" key=\"" + keyName + "\" />";
-                byte[] payload = xml.getBytes(StandardCharsets.UTF_8);
-                byte[] head = String.format("Start%07dEnd", payload.length).getBytes(StandardCharsets.UTF_8);
-                ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                bos.write(head);
-                bos.write(payload);
-                out.write(xorCrypt(bos.toByteArray()));
-                out.flush();
-            } catch (Exception ignored) {
-            }
-        }).start();
-    }
-
-    private void fetchChannels(String ip) {
+    private void connectAndFetchChannels(String ip) {
         connectBtn.setEnabled(false);
         channelNames.clear();
         channelIds.clear();
         adapter.notifyDataSetChanged();
-        statusBar.setText("⏳ جاري سحب قائمة القنوات وفك ضغط Zlib...");
+        statusBar.setText("⏳ جاري المصادقة وجلب القنوات من الرسيفر...");
 
         new Thread(() -> {
-            try (Socket s = new Socket()) {
-                s.connect(new InetSocketAddress(ip, 20000), 2500);
-                OutputStream out = s.getOutputStream();
-                InputStream in = s.getInputStream();
-
-                // قراءة الترحيب الأول
-                readStream(in, 500);
-
-                // إرسال أمر طلب قائمة القنوات المشفر بـ 0x5B
-                String xml = "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><Command request=\"0\" />";
-                byte[] payload = xml.getBytes(StandardCharsets.UTF_8);
-                byte[] head = String.format("Start%07dEnd", payload.length).getBytes(StandardCharsets.UTF_8);
-                ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                bos.write(head);
-                bos.write(payload);
-                out.write(xorCrypt(bos.toByteArray()));
-                out.flush();
-
-                byte[] rawResp = readStream(in, 2500);
-                byte[] decResp = xorCrypt(rawResp);
-                String dataText = new String(decResp, StandardCharsets.UTF_8);
-
-                for (String token : dataText.split("<")) {
-                    if (token.contains("ServiceName=")) {
-                        String name = extractAttr(token, "ServiceName");
-                        String sid = extractAttr(token, "ServiceID");
-                        if (!name.isEmpty()) {
-                            channelNames.add("📺 " + name);
-                            channelIds.add(sid);
-                        }
-                    }
+            try {
+                if (controlSocket != null && !controlSocket.isClosed()) {
+                    controlSocket.close();
                 }
+                controlSocket = new Socket();
+                controlSocket.connect(new InetSocketAddress(ip, 20000), 3000);
+                controlOut = controlSocket.getOutputStream();
+                controlIn = controlSocket.getInputStream();
+                isConnected = true;
+
+                String authXml = "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>" +
+                        "<Command request=\"998\"><data>2201117SG</data>" +
+                        "<uuid>25f9e4ca-d4ad-4959-82bf-217984db9b6c-02:00:00:00:00:00</uuid></Command>";
+                sendPacket(authXml);
+                readStream(controlIn, 500);
+
+                sendPacket("{\"request\":\"1012\"}");
+                readStream(controlIn, 400);
+
+                sendPacket("{\"request\":\"20\"}");
+                byte[] rawChannels = readStream(controlIn, 1500);
+                String jsonStr = decompressGCDH(rawChannels);
+
+                parseChannelsFromJson(jsonStr);
+
+                if (channelNames.isEmpty()) {
+                    sendPacket("{\"request\":\"3\"}");
+                    byte[] rawAlt = readStream(controlIn, 1200);
+                    parseChannelsFromJson(decompressGCDH(rawAlt));
+                }
+
+                startHeartbeatThread();
 
                 runOnUiThread(() -> {
                     if (!channelNames.isEmpty()) {
-                        statusBar.setText("✅ تم تحميل " + channelNames.size() + " قناة!");
+                        statusBar.setText("✅ متصل بـ GN-M4 MINI EVO (" + channelNames.size() + " قناة)");
                     } else {
-                        statusBar.setText("ℹ️ اضغط (تشغيل البث) لاختبار شاشة التلفزيون مباشرة");
+                        statusBar.setText("✅ متصل! أضفنا القناة الافتراضية للتشغيل المباشر");
                         channelNames.add("📺 القناة الحالية على الرسيفر (بث مباشر)");
-                        channelIds.add("1");
+                        channelIds.add("00000004800008");
                     }
                     adapter.notifyDataSetChanged();
                     connectBtn.setEnabled(true);
                 });
+
             } catch (Exception e) {
+                isConnected = false;
                 runOnUiThread(() -> {
-                    statusBar.setText("❌ خطأ: " + e.getMessage());
+                    statusBar.setText("❌ خطأ في الاتصال: " + e.getMessage());
                     connectBtn.setEnabled(true);
                 });
             }
         }).start();
     }
 
-    private String extractAttr(String tag, String attr) {
-        int idx = tag.indexOf(attr + "=\"");
-        if (idx == -1) return "";
-        int start = idx + attr.length() + 2;
-        int end = tag.indexOf("\"", start);
-        return end > start ? tag.substring(start, end) : "";
+    private void parseChannelsFromJson(String jsonText) {
+        try {
+            int start = jsonText.indexOf("{");
+            int end = jsonText.lastIndexOf("}");
+            if (start == -1 || end == -1) return;
+            JSONObject root = new JSONObject(jsonText.substring(start, end + 1));
+            JSONArray arr = root.optJSONArray("array");
+            if (arr == null) arr = root.optJSONArray("ProgramList");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject ch = arr.getJSONObject(i);
+                    String name = ch.optString("ProgramName", ch.optString("ServiceName", ""));
+                    String id = ch.optString("ProgramId", ch.optString("ServiceID", ""));
+                    if (!name.isEmpty() && !id.isEmpty()) {
+                        channelNames.add((i + 1) + ". " + name);
+                        channelIds.add(id);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void switchAndPlayChannel(String ip, String programId, String reqCode) {
+        statusBar.setText("⏳ جاري تحضير البث للقناة (" + programId + ")...");
+        new Thread(() -> {
+            try {
+                if (!isConnected || controlSocket == null || controlSocket.isClosed()) {
+                    controlSocket = new Socket();
+                    controlSocket.connect(new InetSocketAddress(ip, 20000), 2500);
+                    controlOut = controlSocket.getOutputStream();
+                    controlIn = controlSocket.getInputStream();
+                    isConnected = true;
+                }
+                String cmd = "{\"array\":[{\"ProgramId\":\"" + programId + "\",\"TvState\":\"0\"}],\"request\":\"" + reqCode + "\"}";
+                sendPacket(cmd);
+                Thread.sleep(400);
+
+                String streamUrl = "http://" + ip + ":8085/player.3145737";
+                runOnUiThread(() -> {
+                    statusBar.setText("📡 البث المباشر يعمل: " + streamUrl);
+                    Media media = new Media(libVLC, Uri.parse(streamUrl));
+                    media.addOption(":network-caching=300");
+                    mediaPlayer.setMedia(media);
+                    media.release();
+                    mediaPlayer.play();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> statusBar.setText("❌ تعذر بدء البث: " + e.getMessage()));
+            }
+        }).start();
+    }
+
+    private void startHeartbeatThread() {
+        new Thread(() -> {
+            while (isConnected && controlSocket != null && !controlSocket.isClosed()) {
+                try {
+                    Thread.sleep(5000);
+                    sendPacket("{\"request\":\"26\"}");
+                } catch (Exception e) {
+                    isConnected = false;
+                    break;
+                }
+            }
+        }).start();
     }
 
     private byte[] readStream(InputStream in, int ms) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         long end = System.currentTimeMillis() + ms;
+        byte[] buf = new byte[4096];
         while (System.currentTimeMillis() < end) {
-            while (in.available() > 0) {
-                int b = in.read();
-                if (b != -1) out.write(b);
+            if (in.available() > 0) {
+                int read = in.read(buf);
+                if (read > 0) out.write(buf, 0, read);
+            } else {
+                Thread.sleep(40);
             }
-            Thread.sleep(50);
         }
         return out.toByteArray();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        isConnected = false;
+        if (mediaPlayer != null) {
+            mediaPlayer.stop();
+            mediaPlayer.detachViews();
+            mediaPlayer.release();
+        }
+        if (libVLC != null) libVLC.release();
+        try {
+            if (controlSocket != null) controlSocket.close();
+        } catch (Exception ignored) {
+        }
     }
 }
