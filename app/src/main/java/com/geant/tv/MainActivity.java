@@ -239,7 +239,24 @@ public class MainActivity extends AppCompatActivity {
         searchInput.setPadding(18, 12, 18, 12);
         LinearLayout.LayoutParams sParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        sParams.topMargin = 8;
+        sParams.topMargin = 8;        sParams.bottomMargin = 8;
+        searchInput.setLayoutParams(sParams);
+        controlsWrapper.addView(searchInput);
+
+        ListView channelListView = new ListView(this);
+        channelListView.setBackgroundColor(Color.parseColor("#0F172A"));
+        channelListView.setDividerHeight(1);
+        LinearLayout.LayoutParams listP = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        channelListView.setLayoutParams(listP);
+        adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, displayedTitles);
+        channelListView.setAdapter(adapter);
+        controlsWrapper.addView(channelListView);
+
+        root.addView(controlsWrapper);
+        setContentView(root);
+        rebuildSatBar(satBar);
+
         // أحداث الأزرار
         connectBtn.setOnClickListener(v -> {
             String ip = ipInput.getText().toString().trim();
