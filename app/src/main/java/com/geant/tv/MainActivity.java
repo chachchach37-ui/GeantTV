@@ -534,14 +534,15 @@ public class MainActivity extends AppCompatActivity {
         return sb.length() > 0 ? sb.toString() : new String(raw, StandardCharsets.UTF_8);
     }
 
-    private void connectAndFetchChannels(String ip) {
+       private void connectAndFetchChannels(String ip) {
         connectBtn.setEnabled(false);
         allChannels.clear();
         availableSats.clear();
         satIndexToName.clear();
-        statusBar.setText("⏳ جاري المصادقة وسحب الأقمار والقنوات (GX Protocol)...");
+        statusBar.setText("⏳ جاري فحص ردود الرسيفر الحقيقية...");
 
         new Thread(() -> {
+            final List<String> rawLogs = new ArrayList<>();
             try {
                 if (controlSocket != null && !controlSocket.isClosed()) controlSocket.close();
                 controlSocket = new Socket();
@@ -550,37 +551,57 @@ public class MainActivity extends AppCompatActivity {
                 controlIn = controlSocket.getInputStream();
                 isConnected = true;
 
+                // 1. المصادقة XML
                 String authXml = "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>" +
                         "<Command request=\"998\"><data>2201117SG</data>" +
                         "<uuid>25f9e4ca-d4ad-4959-82bf-217984db9b6c-02:00:00:00:00:00</uuid></Command>";
                 sendPacket(authXml);
-                readStream(controlIn, 500);
+                String rAuth = decompressAllGCDH(readStream(controlIn, 600));
+                if (!rAuth.trim().isEmpty()) rawLogs.add("AUTH: " + rAuth.trim());
 
-                sendPacket("{\"request\":\"1012\"}");
-                readStream(controlIn, 400);
+                // 2. تجربة كافة أوامر جلب القنوات والأقمار في معالجات GX
+                String[] testCmds = {
+                    "{\"FromIndex\":\"0\",\"ToIndex\":\"50\",\"request\":\"0\"}",
+                    "{\"FromIndex\":\"0\",\"ToIndex\":\"50\",\"request\":\"3\"}",
+                    "{\"request\":\"1012\"}",
+                    "{\"request\":\"20\"}",
+                    "{\"request\":\"3\"}",
+                    "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><Command request=\"0\"><FromIndex>0</FromIndex><ToIndex>50</ToIndex></Command>"
+                };
 
-                sendPacket("{\"request\":\"20\"}");
-                String satsJson = decompressAllGCDH(readStream(controlIn, 1200));
-                parseSatellitesFromJson(satsJson);
-
-                sendPacket("{\"request\":\"3\"}");
-                String channelsJson = decompressAllGCDH(readStream(controlIn, 2500));
-                parseChannelsSmart(channelsJson);
+                for (String cmd : testCmds) {
+                    sendPacket(cmd);
+                    byte[] resp = readStream(controlIn, 900);
+                    String decoded = decompressAllGCDH(resp).trim();
+                    if (!decoded.isEmpty()) {
+                        rawLogs.add("CMD[" + cmd.substring(0, Math.min(25, cmd.length())) + "]: " + decoded);
+                        parseChannelsSmart(decoded);
+                        parseSatellitesFromJson(decoded);
+                    }
+                    if (!allChannels.isEmpty()) break;
+                }
 
                 startHeartbeatThread();
 
                 runOnUiThread(() -> {
-                    if (availableSats.isEmpty()) {
-                        availableSats.add("Nilesat 7W");
-                        availableSats.add("Hotbird 13E");
-                    }
                     rebuildSatBar();
                     applyFilter();
-                    statusBar.setText("✅ متصل بـ GN-M4 EVO (" + allChannels.size() + " قناة | " + availableSats.size() + " قمر)");
-                    connectBtn.setEnabled(true);
-                    if (!allChannels.isEmpty()) {
+                    if (allChannels.isEmpty()) {
+                        displayedTitles.clear();
+                        if (rawLogs.isEmpty()) {
+                            displayedTitles.add("⚠️ الرسيفر لم يرسل أي بيانات بعد المصادقة!");
+                        } else {
+                            for (String log : rawLogs) {
+                                displayedTitles.add(log.length() > 350 ? log.substring(0, 350) : log);
+                            }
+                        }
+                        adapter.notifyDataSetChanged();
+                        statusBar.setText("🔍 تم التقاط رد الرسيفر في القائمة بالأسفل (صوّره لي)");
+                    } else {
+                        statusBar.setText("✅ نجح! تم جلب " + allChannels.size() + " قناة");
                         selectAndPlayChannel(allChannels.get(0), "1000");
                     }
+                    connectBtn.setEnabled(true);
                 });
             } catch (Exception e) {
                 isConnected = false;
@@ -589,6 +610,9 @@ public class MainActivity extends AppCompatActivity {
                     connectBtn.setEnabled(true);
                 });
             }
+        }).start();
+    }
+ 
         }).start();
     }
 
