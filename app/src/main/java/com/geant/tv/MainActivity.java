@@ -102,39 +102,72 @@ public class MainActivity extends AppCompatActivity {
         connectBtn.setEnabled(false);
         channelNames.clear();
         adapter.notifyDataSetChanged();
-        statusBar.setText("⏳ جاري فك التشفير وسحب القنوات...");
+        statusBar.setText("⏳ جاري إرسال أمر جلب القنوات لمعالج الرسيفر...");
 
         new Thread(() -> {
             try (Socket socket = new Socket()) {
-                socket.connect(new InetSocketAddress(ip, 20000), 2000);
+                socket.connect(new InetSocketAddress(ip, 20000), 2500);
                 OutputStream out = socket.getOutputStream();
                 InputStream in = socket.getInputStream();
 
-                Thread.sleep(300);
-                byte[] helloDec = xorCrypt(readStream(in, 600));
+                // قراءة حزمة الترحيب الأولى (108 بايت)
+                byte[] helloRaw = readStream(in, 800);
+                byte[] helloDec = xorCrypt(helloRaw);
 
-                String cmd = "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><Command request=\"0\" />";
-                byte[] payload = cmd.getBytes(StandardCharsets.UTF_8);
-                byte[] head = String.format("Start%07dEnd", payload.length).getBytes(StandardCharsets.UTF_8);
-                byte[] pkt = new byte[head.length + payload.length];
-                System.arraycopy(head, 0, pkt, 0, head.length);
-                System.arraycopy(payload, 0, pkt, head.length, payload.length);
-
-                out.write(xorCrypt(pkt));
+                // حزمة أمر Sunplus G-MScreen الثنائية لطلب قائمة القنوات (Command 0x01 / 0x0010)
+                // ترويسة 16 بايت بصيغة Little-Endian مشفرة بـ 0x5B
+                byte[] sunplusCmd = new byte[]{
+                    0x00, 0x00, 0x00, 0x10,
+                    0x00, 0x00, 0x00, 0x01,
+                    0x00, 0x00, 0x00, 0x00,
+                    0x00, 0x00, 0x00, 0x00
+                };
+                out.write(xorCrypt(sunplusCmd));
                 out.flush();
 
-                byte[] respDec = xorCrypt(readStream(in, 2000));
-                String infoText = cleanText(helloDec);
-                String respText = cleanText(respDec);
+                byte[] resp1 = xorCrypt(readStream(in, 1500));
+
+                // تجربة الصيغة الثانية لأمر جلب القنوات في Sunplus (Command 0x1001)
+                if (resp1.length == 0) {
+                    byte[] sunplusCmd2 = new byte[]{
+                        0x10, 0x00, 0x00, 0x00,
+                        0x01, 0x00, 0x00, 0x00,
+                        0x00, 0x00, 0x00, 0x00,
+                        0x00, 0x00, 0x00, 0x00
+                    };
+                    out.write(xorCrypt(sunplusCmd2));
+                    out.flush();
+                    resp1 = xorCrypt(readStream(in, 1500));
+                }
+
+                // تجربة صيغة JSON بدون ترويسة Start/End
+                if (resp1.length == 0) {
+                    String jsonCmd = "{\"request\":\"get_channel_list\",\"start\":0,\"end\":100}\n";
+                    out.write(xorCrypt(jsonCmd.getBytes(StandardCharsets.UTF_8)));
+                    out.flush();
+                    resp1 = xorCrypt(readStream(in, 1500));
+                }
+
+                final byte[] finalResp = resp1;
+                final String hexHello = toHex(helloDec, 32);
+                final String hexResp = toHex(finalResp, 48);
+                final String textResp = cleanText(finalResp);
 
                 runOnUiThread(() -> {
-                    if (!infoText.isEmpty()) channelNames.add("📡 الرسيفر: " + infoText);
-                    channelNames.add("🔓 البيانات المستلمة (" + respDec.length + " بايت):");
-                    channelNames.add(respText.isEmpty() ? "لا يوجد نص مقروء إضافي" : respText);
+                    if (finalResp.length > 0) {
+                        channelNames.add("✅ استجاب الرسيفر بـ " + finalResp.length + " بايت!");
+                        if (!textResp.isEmpty()) channelNames.add("📺 القنوات/النص: " + textResp);
+                        channelNames.add("🔑 Hex الرد: " + hexResp);
+                        statusBar.setText("✅ وصل رد القنوات من الرسيفر!");
+                    } else {
+                        channelNames.add("⚠️ الرسيفر أرسل الترحيب فقط (" + helloDec.length + " بايت)");
+                        channelNames.add("🔑 بصمة الترحيب: " + hexHello);
+                        statusBar.setText("⚠️ نحتاج لمعرفة رقم الأمر من بصمة الترحيب");
+                    }
                     adapter.notifyDataSetChanged();
-                    statusBar.setText("✅ تم فك التشفير بنجاح!");
                     connectBtn.setEnabled(true);
                 });
+
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     statusBar.setText("❌ خطأ: " + e.getMessage());
@@ -163,6 +196,14 @@ public class MainActivity extends AppCompatActivity {
             int c = b & 0xFF;
             if ((c >= 32 && c <= 126) || c >= 160) sb.append((char) c);
             else if (sb.length() > 0 && sb.charAt(sb.length() - 1) != ' ') sb.append(' ');
+        }
+        return sb.toString().trim();
+    }
+
+    private String toHex(byte[] bytes, int max) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < Math.min(bytes.length, max); i++) {
+            sb.append(String.format("%02X ", bytes[i]));
         }
         return sb.toString().trim();
     }
