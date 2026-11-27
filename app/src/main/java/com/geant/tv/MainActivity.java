@@ -593,7 +593,7 @@ public class MainActivity extends AppCompatActivity {
         }).start();
     }
 
-    }
+    
  
 
     private void parseSatellitesFromJson(String multiJson) {
