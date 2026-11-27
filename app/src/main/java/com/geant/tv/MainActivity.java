@@ -48,9 +48,12 @@ import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.zip.Inflater;
 
@@ -72,7 +75,7 @@ public class MainActivity extends AppCompatActivity {
     private Button connectBtn, recBtn, playerModeBtn, sleepBtn, fullScreenBtn;
     private TextView statusBar, timerBadge;
     private FrameLayout videoContainer;
-    private LinearLayout controlsWrapper;
+    private LinearLayout controlsWrapper, satBar;
     private VLCVideoLayout videoLayout;
     private LibVLC libVLC;
     private MediaPlayer mediaPlayer;
@@ -83,11 +86,12 @@ public class MainActivity extends AppCompatActivity {
     private final List<String> displayedTitles = new ArrayList<>();
     private final List<ChannelItem> recentChannels = new ArrayList<>();
     private final Set<String> availableSats = new LinkedHashSet<>();
+    private final Map<String, String> satIndexToName = new LinkedHashMap<>();
 
     private String selectedSat = "ALL";
     private boolean showingRecents = false;
     private int currentChannelIndex = 0;
-    private int playerMode = 0; // 0: VLC Software (مانع السواد), 1: VLC Hardware, 2: External Player
+    private int playerMode = 0; // 0: تلقائي متوازن, 1: برمجي, 2: خارجي (VLC/MX)
 
     private Socket controlSocket;
     private OutputStream controlOut;
@@ -109,7 +113,7 @@ public class MainActivity extends AppCompatActivity {
         root.setBackgroundColor(Color.parseColor("#090D16"));
         root.setPadding(20, 28, 20, 16);
 
-        // 1. الشريط العلوي (الشعار + تبديل المشغل + مؤقت النوم)
+        // 1. الشريط العلوي
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -120,8 +124,7 @@ public class MainActivity extends AppCompatActivity {
         title.setTextColor(Color.parseColor("#10B981"));
         title.setTextSize(18);
         title.setTypeface(null, Typeface.BOLD);
-        LinearLayout.LayoutParams titleP = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        title.setLayoutParams(titleP);
+        title.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         topBar.addView(title);
 
         timerBadge = new TextView(this);
@@ -130,13 +133,13 @@ public class MainActivity extends AppCompatActivity {
         timerBadge.setPadding(0, 0, 12, 0);
         topBar.addView(timerBadge);
 
-        playerModeBtn = createChipButton("🎬 مشغل: برمجي", "#064E3B", "#10B981");
+        playerModeBtn = createChipButton("⚡ مشغل: متوازن", "#064E3B", "#10B981");
         sleepBtn = createChipButton("⏲ نوم", "#1E293B", "#E2E8F0");
         topBar.addView(playerModeBtn);
         topBar.addView(sleepBtn);
         root.addView(topBar);
 
-        // 2. شاشة الفيديو مع زر ملء الشاشة
+        // 2. شاشة الفيديو
         videoContainer = new FrameLayout(this);
         videoContainer.setBackgroundColor(Color.BLACK);
         LinearLayout.LayoutParams vParams = new LinearLayout.LayoutParams(
@@ -160,21 +163,19 @@ public class MainActivity extends AppCompatActivity {
         root.addView(videoContainer);
         mediaPlayer.attachViews(videoLayout, null, false, false);
 
-        // حاوية أدوات التحكم والقنوات (تختفي عند ملء الشاشة)
+        // 3. حاوية التحكم والقنوات
         controlsWrapper = new LinearLayout(this);
         controlsWrapper.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams wrapParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.64f);
-        controlsWrapper.setLayoutParams(wrapParams);
+        controlsWrapper.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.64f));
 
-        // 3. شريط الريموت والصوت والتسجيل
         LinearLayout remoteRow = new LinearLayout(this);
         remoteRow.setOrientation(LinearLayout.HORIZONTAL);
         remoteRow.setGravity(Gravity.CENTER);
 
         Button prevBtn = createActionBtn("⏮", "#1E293B", Color.WHITE);
         Button volDownBtn = createActionBtn("🔉 -", "#1E293B", Color.WHITE);
-        Button playTvBtn = createActionBtn("▶ بث التلفاز", "#10B981", Color.BLACK);
+        Button playTvBtn = createActionBtn("▶ تشغيل البث", "#10B981", Color.BLACK);
         Button volUpBtn = createActionBtn("🔊 +", "#1E293B", Color.WHITE);
         recBtn = createActionBtn("⏺ تسجيل", "#7F1D1D", Color.WHITE);
         Button nextBtn = createActionBtn("⏭", "#1E293B", Color.WHITE);
@@ -187,7 +188,6 @@ public class MainActivity extends AppCompatActivity {
         remoteRow.addView(nextBtn);
         controlsWrapper.addView(remoteRow);
 
-        // 4. شريط IP والاتصال
         LinearLayout connRow = new LinearLayout(this);
         connRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams cParams = new LinearLayout.LayoutParams(
@@ -217,16 +217,15 @@ public class MainActivity extends AppCompatActivity {
         controlsWrapper.addView(connRow);
 
         statusBar = new TextView(this);
-        statusBar.setText("جاهز للاتصال برسيفر Geant / Starsat");
+        statusBar.setText("جاهز للربط مع رسيفر Geant / Starsat");
         statusBar.setTextColor(Color.parseColor("#94A3B8"));
         statusBar.setTextSize(12);
         statusBar.setPadding(4, 8, 4, 8);
         controlsWrapper.addView(statusBar);
 
-        // 5. شريط الأقمار + آخر القنوات + البحث
         HorizontalScrollView satScroll = new HorizontalScrollView(this);
         satScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout satBar = new LinearLayout(this);
+        satBar = new LinearLayout(this);
         satBar.setOrientation(LinearLayout.HORIZONTAL);
         satScroll.addView(satBar);
         controlsWrapper.addView(satScroll);
@@ -239,66 +238,67 @@ public class MainActivity extends AppCompatActivity {
         searchInput.setPadding(18, 12, 18, 12);
         LinearLayout.LayoutParams sParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        sParams.topMargin = 8;        sParams.bottomMargin = 8;
+        sParams.topMargin = 8;
+        sParams.bottomMargin = 8;
         searchInput.setLayoutParams(sParams);
         controlsWrapper.addView(searchInput);
 
         ListView channelListView = new ListView(this);
-        channelListView.setBackgroundColor(Color.parseColor("#0F172A"));
+                channelListView.setBackgroundColor(Color.parseColor("#0F172A"));
         channelListView.setDividerHeight(1);
-        LinearLayout.LayoutParams listP = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
-        channelListView.setLayoutParams(listP);
+        channelListView.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, displayedTitles);
         channelListView.setAdapter(adapter);
         controlsWrapper.addView(channelListView);
 
         root.addView(controlsWrapper);
         setContentView(root);
-        rebuildSatBar(satBar);
-
-        // أحداث الأزرار
+        rebuildSatBar();
+        
         connectBtn.setOnClickListener(v -> {
             String ip = ipInput.getText().toString().trim();
             if (!ip.isEmpty()) {
                 prefs.edit().putString("last_ip", ip).apply();
-                connectAndFetchChannels(ip, satBar);
+                connectAndFetchChannels(ip);
             }
         });
 
         playTvBtn.setOnClickListener(v -> {
-            String ip = ipInput.getText().toString().trim();
-            if (!ip.isEmpty()) startStreamWithSelectedPlayer(ip);
+            if (!displayedChannels.isEmpty()) {
+                selectAndPlayChannel(displayedChannels.get(currentChannelIndex), "1000");
+            } else {
+                String ip = ipInput.getText().toString().trim();
+                if (!ip.isEmpty()) startStreamWithSelectedPlayer(ip);
+            }
         });
 
         volUpBtn.setOnClickListener(v -> adjustVolume(AudioManager.ADJUST_RAISE));
         volDownBtn.setOnClickListener(v -> adjustVolume(AudioManager.ADJUST_LOWER));
-
         recBtn.setOnClickListener(v -> toggleRecording(ipInput.getText().toString().trim()));
 
         playerModeBtn.setOnClickListener(v -> {
             playerMode = (playerMode + 1) % 3;
-            if (playerMode == 0) playerModeBtn.setText("🎬 مشغل: برمجي");
-            else if (playerMode == 1) playerModeBtn.setText("⚡ مشغل: عتادي");
+            if (playerMode == 0) playerModeBtn.setText("⚡ مشغل: متوازن");
+            else if (playerMode == 1) playerModeBtn.setText("🎬 مشغل: برمجي");
             else playerModeBtn.setText("📱 مشغل: خارجي");
-            Toast.makeText(this, "تم تغيير وضع المشغل", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "تم تبديل المشغل", Toast.LENGTH_SHORT).show();
         });
 
         sleepBtn.setOnClickListener(v -> showSleepTimerDialog());
-
         fullScreenBtn.setOnClickListener(v -> toggleFullScreen());
 
         prevBtn.setOnClickListener(v -> {
             if (!displayedChannels.isEmpty()) {
                 currentChannelIndex = (currentChannelIndex - 1 + displayedChannels.size()) % displayedChannels.size();
-                selectAndPlayChannel(displayedChannels.get(currentChannelIndex));
+                selectAndPlayChannel(displayedChannels.get(currentChannelIndex), "1009");
             }
         });
 
         nextBtn.setOnClickListener(v -> {
             if (!displayedChannels.isEmpty()) {
                 currentChannelIndex = (currentChannelIndex + 1) % displayedChannels.size();
-                selectAndPlayChannel(displayedChannels.get(currentChannelIndex));
+                selectAndPlayChannel(displayedChannels.get(currentChannelIndex), "1009");
             }
         });
 
@@ -311,16 +311,17 @@ public class MainActivity extends AppCompatActivity {
         channelListView.setOnItemClickListener((parent, view, position, id) -> {
             if (position < displayedChannels.size()) {
                 currentChannelIndex = position;
-                selectAndPlayChannel(displayedChannels.get(position));
+                selectAndPlayChannel(displayedChannels.get(position), "1009");
             }
         });
     }
 
     private void initVlcEngine() {
         ArrayList<String> options = new ArrayList<>();
-        options.add("--network-caching=1200");
-        options.add("--live-caching=1200");
-        options.add("--clock-jitter=0");
+        options.add("--network-caching=1800");
+        options.add("--live-caching=1800");
+        options.add("--drop-late-frames");
+        options.add("--skip-frames");
         options.add("--http-reconnect");
         options.add("--http-user-agent=AppleCoreMedia/1.0.0.9A405");
         libVLC = new LibVLC(this, options);
@@ -329,22 +330,18 @@ public class MainActivity extends AppCompatActivity {
 
     private void adjustVolume(int direction) {
         AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
-        if (am != null) {
-            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI);
-        }
+        if (am != null) am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI);
     }
 
     private void toggleFullScreen() {
         isFullScreen = !isFullScreen;
         if (isFullScreen) {
             controlsWrapper.setVisibility(View.GONE);
-            videoContainer.setLayoutParams(new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+            videoContainer.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
             fullScreenBtn.setText("🗗 تصغير");
         } else {
             controlsWrapper.setVisibility(View.VISIBLE);
-            LinearLayout.LayoutParams vParams = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.36f);
+            LinearLayout.LayoutParams vParams = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.36f);
             vParams.bottomMargin = 10;
             videoContainer.setLayoutParams(vParams);
             fullScreenBtn.setText("⛶ تكبير");
@@ -360,10 +357,8 @@ public class MainActivity extends AppCompatActivity {
                     if (sleepTimer != null) sleepTimer.cancel();
                     if (mins[which] == 0) {
                         timerBadge.setText("");
-                        Toast.makeText(this, "تم إلغاء مؤقت النوم", Toast.LENGTH_SHORT).show();
                     } else {
-                        long ms = mins[which] * 60 * 1000L;
-                        sleepTimer = new CountDownTimer(ms, 1000) {
+                        sleepTimer = new CountDownTimer(mins[which] * 60 * 1000L, 1000) {
                             @Override
                             public void onTick(long left) {
                                 timerBadge.setText("⏲ " + (left / 60000) + ":" + String.format(Locale.US, "%02d", (left / 1000) % 60));
@@ -385,63 +380,53 @@ public class MainActivity extends AppCompatActivity {
             isRecording = false;
             recBtn.setText("⏺ تسجيل");
             recBtn.setBackground(makeRoundedBg("#7F1D1D", "#991B1B", 10));
-            Toast.makeText(this, "✅ تم حفظ التسجيل في Download/GeantTV_Records", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "✅ تم الحفظ في Download/GeantTV_Records", Toast.LENGTH_LONG).show();
             return;
         }
         isRecording = true;
         recBtn.setText("⏹ إيقاف");
         recBtn.setBackground(makeRoundedBg("#DC2626", "#EF4444", 10));
-        Toast.makeText(this, "🔴 بدأ تسجيل البث المباشر...", Toast.LENGTH_SHORT).show();
-
         new Thread(() -> {
             try {
                 File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "GeantTV_Records");
                 if (!dir.exists()) dir.mkdirs();
                 String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
                 File outFile = new File(dir, "GeantTV_" + stamp + ".ts");
-
-                URL url = new URL("http://" + ip + ":8085/player.3145737");
-                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                HttpURLConnection conn = (HttpURLConnection) new URL("http://" + ip + ":8085/player.3145737").openConnection();
                 conn.setRequestProperty("User-Agent", "AppleCoreMedia/1.0.0.9A405");
                 InputStream in = conn.getInputStream();
                 FileOutputStream fos = new FileOutputStream(outFile);
-
                 byte[] buf = new byte[4096];
                 int len;
-                while (isRecording && (len = in.read(buf)) != -1) {
-                    fos.write(buf, 0, len);
-                }
+                while (isRecording && (len = in.read(buf)) != -1) fos.write(buf, 0, len);
                 fos.close();
                 in.close();
                 conn.disconnect();
             } catch (Exception e) {
                 isRecording = false;
-                runOnUiThread(() -> {
-                    recBtn.setText("⏺ تسجيل");
-                    statusBar.setText("❌ خطأ في التسجيل: " + e.getMessage());
-                });
+                runOnUiThread(() -> recBtn.setText("⏺ تسجيل"));
             }
         }).start();
     }
 
-    private void rebuildSatBar(LinearLayout satBar) {
+    private void rebuildSatBar() {
         satBar.removeAllViews();
         Button allBtn = createChipButton("📡 الكل (" + allChannels.size() + ")",
                 !showingRecents && "ALL".equals(selectedSat) ? "#10B981" : "#1E293B",
                 !showingRecents && "ALL".equals(selectedSat) ? "#000000" : "#E2E8F0");
-        allBtn.setOnClickListener(v -> { showingRecents = false; selectedSat = "ALL"; rebuildSatBar(satBar); applyFilter(); });
+        allBtn.setOnClickListener(v -> { showingRecents = false; selectedSat = "ALL"; rebuildSatBar(); applyFilter(); });
         satBar.addView(allBtn);
 
         Button recentsBtn = createChipButton("🕒 الأخيرة (" + recentChannels.size() + ")",
                 showingRecents ? "#10B981" : "#1E293B",
                 showingRecents ? "#000000" : "#E2E8F0");
-        recentsBtn.setOnClickListener(v -> { showingRecents = true; rebuildSatBar(satBar); applyFilter(); });
+        recentsBtn.setOnClickListener(v -> { showingRecents = true; rebuildSatBar(); applyFilter(); });
         satBar.addView(recentsBtn);
 
         for (String sat : availableSats) {
             boolean active = !showingRecents && sat.equals(selectedSat);
             Button sBtn = createChipButton("🛰️ " + sat, active ? "#10B981" : "#1E293B", active ? "#000000" : "#E2E8F0");
-            sBtn.setOnClickListener(v -> { showingRecents = false; selectedSat = sat; rebuildSatBar(satBar); applyFilter(); });
+            sBtn.setOnClickListener(v -> { showingRecents = false; selectedSat = sat; rebuildSatBar(); applyFilter(); });
             satBar.addView(sBtn);
         }
     }
@@ -451,266 +436,32 @@ public class MainActivity extends AppCompatActivity {
         displayedTitles.clear();
         String query = searchInput.getText().toString().trim().toLowerCase();
         List<ChannelItem> source = showingRecents ? recentChannels : allChannels;
-
         for (ChannelItem ch : source) {
             boolean satOk = showingRecents || "ALL".equals(selectedSat) || ch.sat.equalsIgnoreCase(selectedSat);
             boolean qOk = query.isEmpty() || ch.name.toLowerCase().contains(query);
             if (satOk && qOk) {
                 displayedChannels.add(ch);
-                displayedTitles.add((displayedChannels.size()) + ". " + ch.name + "  [" + ch.sat + "]");
+                displayedTitles.add(displayedChannels.size() + ". " + ch.name + "  [" + ch.sat + "]");
             }
         }
         adapter.notifyDataSetChanged();
     }
 
-    private void selectAndPlayChannel(ChannelItem ch) {
+    private void selectAndPlayChannel(ChannelItem ch, String reqCode) {
         String ip = ipInput.getText().toString().trim();
         recentChannels.remove(ch);
         recentChannels.add(0, ch);
         if (recentChannels.size() > 15) recentChannels.remove(recentChannels.size() - 1);
 
-        if ("CURRENT".equals(ch.id)) {
-            startStreamWithSelectedPlayer(ip);
-            return;
-        }
-        statusBar.setText("⏳ جاري التحويل إلى: " + ch.name);
+        statusBar.setText("⏳ جاري تحضير القناة: " + ch.name);
         new Thread(() -> {
             try {
                 if (!isConnected || controlSocket == null || controlSocket.isClosed()) {
-                                        controlSocket = new Socket();
+                    controlSocket = new Socket();
                     controlSocket.connect(new InetSocketAddress(ip, 20000), 2500);
                     controlOut = controlSocket.getOutputStream();
                     controlIn = controlSocket.getInputStream();
                     isConnected = true;
                 }
-                String cmd = "{\"array\":[{\"ProgramId\":\"" + ch.id + "\",\"TvState\":\"0\"}],\"request\":\"1009\"}";
-                sendPacket(cmd);
-                Thread.sleep(450);
-                runOnUiThread(() -> startStreamWithSelectedPlayer(ip));
-            } catch (Exception e) {
-                runOnUiThread(() -> statusBar.setText("❌ خطأ تحويل القناة: " + e.getMessage()));
-            }
-        }).start();
-    }
-
-    private void startStreamWithSelectedPlayer(String ip) {
-        String streamUrl = "http://" + ip + ":8085/player.3145737";
-        if (playerMode == 2) {
-            try {
-                Intent intent = new Intent(Intent.ACTION_VIEW);
-                intent.setDataAndType(Uri.parse(streamUrl), "video/*");
-                startActivity(Intent.createChooser(intent, "اختر مشغل الفيديو (MX / VLC)"));
-            } catch (Exception e) {
-                Toast.makeText(this, "لا يوجد مشغل خارجي مثبت", Toast.LENGTH_SHORT).show();
-            }
-            return;
-        }
-        if (mediaPlayer.isPlaying()) mediaPlayer.stop();
-        Media media = new Media(libVLC, Uri.parse(streamUrl));
-        boolean useHw = (playerMode == 1);
-        media.setHWDecoderEnabled(useHw, useHw);
-        media.addOption(":network-caching=1200");
-        mediaPlayer.setMedia(media);
-        media.release();
-        mediaPlayer.play();
-        statusBar.setText("📡 البث المباشر يعمل (" + (useHw ? "عتادي" : "برمجي") + ")");
-    }
-
-    private synchronized void sendPacket(String payloadStr) throws Exception {
-        if (controlOut == null) return;
-        byte[] payload = payloadStr.getBytes(StandardCharsets.UTF_8);
-        String header = String.format(Locale.US, "Start%07dEnd", payload.length);
-        controlOut.write(header.getBytes(StandardCharsets.UTF_8));
-        controlOut.write(payload);
-        controlOut.flush();
-    }
-
-    private String decompressAllGCDH(byte[] raw) {
-        StringBuilder sb = new StringBuilder();
-        try {
-            int pos = 0;
-            while (pos < raw.length - 2) {
-                if ((raw[pos] & 0xFF) == 0x78 && ((raw[pos + 1] & 0xFF) == 0x9C || (raw[pos + 1] & 0xFF) == 0xDA)) {
-                    Inflater inflater = new Inflater();
-                    inflater.setInput(raw, pos, raw.length - pos);
-                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                    byte[] buffer = new byte[4096];
-                    while (!inflater.finished()) {
-                        int count = inflater.inflate(buffer);
-                        if (count == 0) break;
-                        baos.write(buffer, 0, count);
-                    }
-                    int consumed = inflater.getTotalIn();
-                    inflater.end();
-                    sb.append(baos.toString(StandardCharsets.UTF_8.name())).append("\n");
-                    pos += Math.max(consumed, 2);
-                } else {
-                    pos++;
-                }
-            }
-        } catch (Exception ignored) {}
-        return sb.length() > 0 ? sb.toString() : new String(raw, StandardCharsets.UTF_8);
-    }
-
-    private void connectAndFetchChannels(String ip, LinearLayout satBar) {
-        connectBtn.setEnabled(false);
-        allChannels.clear();
-        availableSats.clear();
-        statusBar.setText("⏳ جاري الاتصال وسحب القنوات والأقمار...");
-
-        new Thread(() -> {
-            try {
-                if (controlSocket != null && !controlSocket.isClosed()) controlSocket.close();
-                controlSocket = new Socket();
-                controlSocket.connect(new InetSocketAddress(ip, 20000), 3000);
-                controlOut = controlSocket.getOutputStream();
-                controlIn = controlSocket.getInputStream();
-                isConnected = true;
-
-                String authXml = "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>" +
-                        "<Command request=\"998\"><data>2201117SG</data>" +
-                        "<uuid>25f9e4ca-d4ad-4959-82bf-217984db9b6c-02:00:00:00:00:00</uuid></Command>";
-                sendPacket(authXml);
-                readStream(controlIn, 500);
-
-                sendPacket("{\"request\":\"1012\"}");
-                readStream(controlIn, 400);
-
-                for (int startIdx = 0; startIdx < 600; startIdx += 100) {
-                    sendPacket("{\"FromIndex\":\"" + startIdx + "\",\"ToIndex\":\"" + (startIdx + 99) + "\",\"request\":\"0\"}");
-                    byte[] chunk = readStream(controlIn, 900);
-                    int before = allChannels.size();
-                    parseChannelsFromJson(decompressAllGCDH(chunk));
-                    if (allChannels.size() == before && startIdx > 0) break;
-                }
-
-                startHeartbeatThread();
-
-                runOnUiThread(() -> {
-                    allChannels.add(0, new ChannelItem("CURRENT", "📺 القناة الحالية على التلفاز", "مباشر"));
-                    if (availableSats.isEmpty()) {
-                        availableSats.add("Nilesat 7W");
-                        availableSats.add("Hotbird 13E");
-                    }
-                    rebuildSatBar(satBar);
-                    applyFilter();
-                    statusBar.setText("✅ متصل بـ GN-M4 MINI EVO (" + (allChannels.size() - 1) + " قناة)");
-                    connectBtn.setEnabled(true);
-                    startStreamWithSelectedPlayer(ip);
-                });
-            } catch (Exception e) {
-                isConnected = false;
-                runOnUiThread(() -> {
-                    statusBar.setText("❌ خطأ الاتصال: " + e.getMessage());
-                    connectBtn.setEnabled(true);
-                });
-            }
-        }).start();
-    }
-
-    private void parseChannelsFromJson(String multiJson) {
-        try {
-            for (String line : multiJson.split("\n")) {
-                int s = line.indexOf("{"), e = line.lastIndexOf("}");
-                if (s == -1 || e == -1) continue;
-                JSONObject root = new JSONObject(line.substring(s, e + 1));
-                JSONArray arr = root.optJSONArray("array");
-                if (arr == null) arr = root.optJSONArray("ProgramList");
-                if (arr != null) {
-                    for (int i = 0; i < arr.length(); i++) {
-                        JSONObject ch = arr.getJSONObject(i);
-                        String name = ch.optString("ProgramName", ch.optString("ServiceName", ""));
-                        String id = ch.optString("ProgramId", ch.optString("ServiceID", ""));
-                        String sat = ch.optString("SatName", ch.optString("SatelliteName", "Nilesat 7W"));
-                        if (!name.isEmpty() && !id.isEmpty()) {
-                            allChannels.add(new ChannelItem(id, name, sat));
-                            availableSats.add(sat);
-                        }
-                    }
-                }
-            }
-        } catch (Exception ignored) {}
-    }
-
-    private void startHeartbeatThread() {
-        new Thread(() -> {
-            while (isConnected && controlSocket != null && !controlSocket.isClosed()) {
-                try {
-                    Thread.sleep(5000);
-                    sendPacket("{\"request\":\"26\"}");
-                } catch (Exception e) {
-                    isConnected = false;
-                    break;
-                }
-            }
-        }).start();
-    }
-
-    private byte[] readStream(InputStream in, int ms) throws Exception {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        long end = System.currentTimeMillis() + ms;
-        byte[] buf = new byte[4096];
-        while (System.currentTimeMillis() < end) {
-            if (in.available() > 0) {
-                int read = in.read(buf);
-                if (read > 0) out.write(buf, 0, read);
-            } else {
-                Thread.sleep(35);
-            }
-        }
-        return out.toByteArray();
-    }
-
-    private Button createChipButton(String text, String bgHex, String txtHex) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setTextColor(Color.parseColor(txtHex));
-        b.setTextSize(11);
-        b.setBackground(makeRoundedBg(bgHex, "#334155", 20));
-        b.setPadding(18, 6, 18, 6);
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        p.setMargins(6, 0, 6, 0);
-        b.setLayoutParams(p);
-        return b;
-    }
-
-    private Button createActionBtn(String text, String bgHex, int txtColor) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setTextColor(txtColor);
-        b.setTextSize(12);
-        b.setBackground(makeRoundedBg(bgHex, "#334155", 12));
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        p.setMargins(4, 0, 4, 0);
-        b.setLayoutParams(p);
-        return b;
-    }
-
-    private GradientDrawable makeRoundedBg(String fillHex, String strokeHex, int radius) {
-        GradientDrawable gd = new GradientDrawable();
-        gd.setColor(Color.parseColor(fillHex));
-        gd.setStroke(2, Color.parseColor(strokeHex));
-        gd.setCornerRadius(radius);
-        return gd;
-    }
-
-    @Override
-    protected void onDestroy() {
-        
-        super.onDestroy();
-        isConnected = false;
-        isRecording = false;
-        if (sleepTimer != null) sleepTimer.cancel();
-        if (mediaPlayer != null) {
-            mediaPlayer.stop();
-            mediaPlayer.detachViews();
-            mediaPlayer.release();
-        }
-        if (libVLC != null) libVLC.release();
-                try { if (controlSocket != null) controlSocket.close(); } catch (Exception ignored) {}
-    }
-}
-
-                        
-                
+                String cmd = "{\"array\":[{\"ProgramId\":\"" + ch.id + "\",\"TvState\":\"0\"}],\"request\":\"" + reqCode + "\"}";
+            
