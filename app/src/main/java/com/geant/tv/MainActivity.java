@@ -447,7 +447,7 @@ public class MainActivity extends AppCompatActivity {
         adapter.notifyDataSetChanged();
     }
 
-        private void selectAndPlayChannel(ChannelItem ch, String reqCode) {
+            private void selectAndPlayChannel(ChannelItem ch, String reqCode) {
         String ip = ipInput.getText().toString().trim();
         recentChannels.remove(ch);
         recentChannels.add(0, ch);
@@ -457,59 +457,45 @@ public class MainActivity extends AppCompatActivity {
             mediaPlayer.stop();
         }
 
-        statusBar.setText("⏳ جاري طلب بث القناة: " + ch.name);
+        statusBar.setText("⏳ جاري تشغيل: " + ch.name);
         new Thread(() -> {
             try {
-                if (controlSocket != null && !controlSocket.isClosed()) controlSocket.close();
-                controlSocket = new Socket();
-                controlSocket.connect(new InetSocketAddress(ip, 20000), 2500);
-                controlOut = controlSocket.getOutputStream();
-                controlIn = controlSocket.getInputStream();
-                isConnected = true;
+                if (!isConnected || controlSocket == null || controlSocket.isClosed()) {
+                    controlSocket = new Socket();
+                    controlSocket.connect(new InetSocketAddress(ip, 20000), 3000);
+                    controlOut = controlSocket.getOutputStream();
+                    controlIn = controlSocket.getInputStream();
+                    isConnected = true;
 
-                String authXml = "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>" +
-                        "<Command request=\"998\"><data>2201117SG</data>" +
-                        "<uuid>25f9e4ca-d4ad-4959-82bf-217984db9b6c-02:00:00:00:00:00</uuid></Command>";
-                sendPacket(authXml);
-                readStream(controlIn, 200);
-
-                String cmdStream = "{\"array\":[{\"ServiceID\":\"" + ch.id + "\",\"ProgramId\":\"" + ch.id + "\",\"TvState\":\"0\",\"StreamType\":\"0\"}],\"request\":\"1000\"}";
-                sendPacket(cmdStream);
-
-                String resp = decompressAllGCDH(readStream(controlIn, 700)).trim();
-                String detectedUrl = "http://" + ip + ":8085/player.3145737";
-
-                int pIdx = resp.indexOf("player.");
-                if (pIdx != -1) {
-                    String sub = resp.substring(pIdx);
-                    StringBuilder path = new StringBuilder();
-                    for (int i = 0; i < sub.length(); i++) {
-                        char c = sub.charAt(i);
-                        if (Character.isLetterOrDigit(c) || c == '.') path.append(c);
-                        else break;
-                    }
-                    if (path.length() > 7) {
-                        detectedUrl = "http://" + ip + ":8085/" + path.toString();
-                    }
+                    String authXml = "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>" +
+                            "<Command request=\"998\"><data>2201117SG</data>" +
+                            "<uuid>25f9e4ca-d4ad-4959-82bf-217984db9b6c-02:00:00:00:00:00</uuid></Command>";
+                    sendPacket(authXml);
+                    readStream(controlIn, 300);
                 }
 
-                final String finalUrl = detectedUrl;
-                final String debugResp = resp.length() > 120 ? resp.substring(0, 120) : resp;
+                sendPacket("{\"request\":\"1012\"}");
+                readStream(controlIn, 150);
+                sendPacket("{\"request\":\"20\"}");
+                readStream(controlIn, 150);
+
+                String cmd = "{\"array\":[{\"ProgramId\":\"" + ch.id + "\",\"TvState\":\"0\"}],\"request\":\"" + reqCode + "\"}";
+                sendPacket(cmd);
+                readStream(controlIn, 600);
+
                 runOnUiThread(() -> {
-                    statusBar.setText("📡 " + ch.name + " | " + (debugResp.isEmpty() ? finalUrl : debugResp));
-                    startStreamUrl(finalUrl);
+                    statusBar.setText("📺 يعمل الآن: " + ch.name);
+                    startStreamWithSelectedPlayer(ip);
                 });
             } catch (Exception e) {
+                isConnected = false;
                 runOnUiThread(() -> statusBar.setText("❌ خطأ: " + e.getMessage()));
             }
         }).start();
     }
 
     private void startStreamWithSelectedPlayer(String ip) {
-        startStreamUrl("http://" + ip + ":8085/player.3145737");
-    }
-
-    private void startStreamUrl(String streamUrl) {
+        String streamUrl = "http://" + ip + ":8085/player.3145737";
         if (playerMode == 2) {
             try {
                 Intent intent = new Intent(Intent.ACTION_VIEW);
@@ -524,14 +510,15 @@ public class MainActivity extends AppCompatActivity {
         Media media = new Media(libVLC, Uri.parse(streamUrl));
         boolean useHw = (playerMode == 0);
         media.setHWDecoderEnabled(useHw, false);
-        media.addOption(":network-caching=1200");
-        media.addOption(":live-caching=1200");
+        media.addOption(":network-caching=1500");
+        media.addOption(":live-caching=1500");
         media.addOption(":drop-late-frames");
         media.addOption(":skip-frames");
         mediaPlayer.setMedia(media);
         media.release();
         mediaPlayer.play();
     }
+
 
 
     private synchronized void sendPacket(String payloadStr) throws Exception {
@@ -595,7 +582,7 @@ public class MainActivity extends AppCompatActivity {
                 sendPacket("{\"request\":\"10\"}");
                 parseSatellitesFromJson(decompressAllGCDH(readStream(controlIn, 600)));
 
-                for (int startIdx = 0; startIdx < 600; startIdx += 100) {
+                for (int startIdx = 0; startIdx < 3000; startIdx += 100) {
                     sendPacket("{\"FromIndex\":\"" + startIdx + "\",\"ToIndex\":\"" + (startIdx + 99) + "\",\"request\":\"0\"}");
                     String decoded = decompressAllGCDH(readStream(controlIn, 1200));
                     int before = allChannels.size();
