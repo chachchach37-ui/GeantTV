@@ -146,7 +146,8 @@ public class MainActivity extends AppCompatActivity {
                 out.flush();
 
                 ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-                byte[] data = new byte;
+                byte[] data = new byte[4096];
+                
                 int nRead;
                 long startTime = System.currentTimeMillis();
 
@@ -217,7 +218,8 @@ public class MainActivity extends AppCompatActivity {
                     Inflater inflater = new Inflater();
                     inflater.setInput(data, offset, data.length - offset);
                     ByteArrayOutputStream out = new ByteArrayOutputStream();
-                    byte[] buf = new byte;
+                    byte[] buf = new byte[4096];
+                    
                     while (!inflater.finished()) {
                         int count = inflater.inflate(buf);
                         if (count == 0) break;
