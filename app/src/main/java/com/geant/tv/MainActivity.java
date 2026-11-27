@@ -563,7 +563,8 @@ public class MainActivity extends AppCompatActivity {
         return sb.length() > 0 ? sb.toString() : new String(raw, StandardCharsets.UTF_8);
     }
 
-               satNameForKey.clear();
+                private void connectAndFetchChannels(String ip) {
+                    
     
         connectBtn.setEnabled(false);
         allChannels.clear();
