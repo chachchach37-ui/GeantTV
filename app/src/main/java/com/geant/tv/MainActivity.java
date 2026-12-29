@@ -776,7 +776,8 @@ if (playerMode == 2) {
                 for (int i = 1; i <= 254; i++) {
                     String testIp = prefix + i;
                     try (Socket s = new Socket()) {
-                        s.connect(new InetSocketAddress(testIp, 20000), 60);
+                        s.connect(new java.net.InetSocketAddress(testIp, 20000), 60);
+                        
                         foundIp = testIp;
                         break;
                     } catch (Exception ignored) {}
