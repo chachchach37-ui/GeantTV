@@ -266,7 +266,11 @@ public class MainActivity extends AppCompatActivity {
                 connectAndFetchChannels(ip);
             }
         });
-
+connectBtn.setOnLongClickListener(v -> {
+    autoDiscoverReceiverIp();
+    return true;
+});
+        
         playTvBtn.setOnClickListener(v -> {
             if (!displayedChannels.isEmpty()) {
                 selectAndPlayChannel(displayedChannels.get(currentChannelIndex), "1000");
@@ -482,7 +486,10 @@ public class MainActivity extends AppCompatActivity {
                 String cmd = "{\"array\":[{\"ServiceID\":\"" + ch.id + "\",\"ProgramId\":\"" + ch.id + "\",\"TvState\":\"0\"}],\"request\":\"1000\"}";
                 sendPacket(cmd);
                 readStream(controlIn, 700);
-
+if (playerMode == 2) {
+    Thread.sleep(1600);
+}
+                
                 runOnUiThread(() -> {
                     statusBar.setText("📺 يعمل الآن: " + ch.name);
                     startStreamWithSelectedPlayer(ip);
@@ -753,7 +760,44 @@ public class MainActivity extends AppCompatActivity {
         gd.setCornerRadius(radius);
         return gd;
     }
+    private void autoDiscoverReceiverIp() {
+        statusBar.setText("🔍 جاري البحث تلقائياً عن الريسيفر في الشبكة...");
+        connectBtn.setEnabled(false);
 
+        new Thread(() -> {
+            String foundIp = null;
+            try {
+                String currentText = ipInput.getText().toString().trim();
+                String prefix = "192.168.1.";
+                if (currentText.contains(".") && currentText.lastIndexOf(".") > 0) {
+                    prefix = currentText.substring(0, currentText.lastIndexOf(".") + 1);
+                }
+
+                for (int i = 1; i <= 254; i++) {
+                    String testIp = prefix + i;
+                    try (Socket s = new Socket()) {
+                        s.connect(new InetSocketAddress(testIp, 20000), 60);
+                        foundIp = testIp;
+                        break;
+                    } catch (Exception ignored) {}
+                }
+            } catch (Exception ignored) {}
+
+            final String finalIp = foundIp;
+            runOnUiThread(() -> {
+                connectBtn.setEnabled(true);
+                if (finalIp != null) {
+                    ipInput.setText(finalIp);
+                    getSharedPreferences("GeantPrefs", MODE_PRIVATE).edit().putString("last_ip", finalIp).apply();
+                    statusBar.setText("✅ تم العثور على الريسيفر: " + finalIp);
+                    connectAndFetchChannels(finalIp);
+                } else {
+                    statusBar.setText("⚠️ لم يتم العثور تلقائياً، تأكد من الواي فاي أو اكتب الـ IP");
+                }
+            });
+        }).start();
+    }
+    
     @Override
     protected void onDestroy() {
         super.onDestroy();
