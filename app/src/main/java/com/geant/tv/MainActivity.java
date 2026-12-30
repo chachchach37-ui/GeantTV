@@ -505,6 +505,12 @@ runOnUiThread(() -> {
     statusBar.setText("▶ يعمل الآن: " + ch.name + " (" + finalUrl + ")");
     startStreamWithSelectedPlayer(finalUrl);
 });
+                        } catch (Exception e) {
+            isConnected = false;
+            runOnUiThread(() -> statusBar.setText("❌ خطأ: " + e.getMessage()));
+        }
+    }).start();
+        
 
     }
 
