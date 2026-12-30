@@ -272,7 +272,8 @@ public class MainActivity extends AppCompatActivity {
                 selectAndPlayChannel(displayedChannels.get(currentChannelIndex), "1000");
             } else {
                 String ip = ipInput.getText().toString().trim();
-                if (!ip.isEmpty()) startStreamWithSelectedPlayer(ip, currentChannelId);
+                if (!ip.isEmpty()) startStreamWithSelectedPlayer("http://" + ip + ":8085/player.3145737");
+                
             }
         });
 
