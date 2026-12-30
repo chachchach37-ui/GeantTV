@@ -479,31 +479,47 @@ public class MainActivity extends AppCompatActivity {
                     sendPacket(authXml);
                     readStream(controlIn, 300);
                 }
+// 1. إرسال أمر تغيير القناة + طلب تفعيل البث على المنفذ 8085
+String cmd = "{\"request\":\"1005\",\"ServiceID\":\"" + ch.id + "\",\"array\":[{\"ServiceID\":\"" + ch.id + "\"}]}";
+sendPacket(cmd);
 
-                String cmd = "{\"array\":[{\"ServiceID\":\"" + ch.id + "\",\"ProgramId\":\"" + ch.id + "\",\"TvState\":\"0\"}],\"request\":\"" + reqCode + "\"}";
-                sendPacket(cmd);
-                readStream(controlIn, 700);
+// 2. قراءة رد الرسيفر (الذي يحتوي على رابط player.XXXXXXX الجديد)
+byte[] respRaw = readStream(controlIn, 1000);
+String respText = decompressAllGCDH(respRaw);
+if (respText.isEmpty()) {
+    respText = new String(respRaw, StandardCharsets.UTF_8);
+}
 
-                runOnUiThread(() -> {
-                    statusBar.setText("📺 يعمل الآن: " + ch.name);
-                    startStreamWithSelectedPlayer(ip, ch.id);
-                });
-            } catch (Exception e) {
-                isConnected = false;
-                runOnUiThread(() -> statusBar.setText("❌ خطأ: " + e.getMessage()));
-            }
-        }).start();
+// 3. استخراج رقم البث الجديد تلقائياً من رد الرسيفر
+String streamUrl = "http://" + ip + ":8085/player.3145737";
+java.util.regex.Matcher m = java.util.regex.Pattern.compile("(player\\.\\d+)").matcher(respText);
+                
+if (m.find()) {
+    streamUrl = "http://" + ip + ":8085/" + m.group(1);
+}
+
+Thread.sleep(1000);
+
+final String finalUrl = streamUrl;
+runOnUiThread(() -> {
+    statusBar.setText("▶ يعمل الآن: " + ch.name + " (" + finalUrl + ")");
+    startStreamWithSelectedPlayer(finalUrl);
+});
+
     }
 
-    private void startStreamWithSelectedPlayer(String ip, String channelId) {
+        private void startStreamWithSelectedPlayer(String streamUrl) {
         if (mediaPlayer != null && mediaPlayer.isPlaying()) {
             mediaPlayer.stop();
         }
-        String streamUrl = "http://" + ip + ":8085/player." + channelId;
+
         if (playerMode == 2) {
             try {
                 Intent intent = new Intent(Intent.ACTION_VIEW);
                 intent.setDataAndType(Uri.parse(streamUrl), "video/*");
+                
+        
+                
                 intent.putExtra("http-user-agent", "AppleCoreMedia/1.0.0.9A405 (iPhone; U; CPU OS 5_1_1 like Mac OS X; en_us)");
                 startActivity(Intent.createChooser(intent, "اختر مشغل الفيديو"));
             } catch (Exception e) {
